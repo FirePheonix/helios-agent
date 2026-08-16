@@ -1,0 +1,995 @@
+{
+  "agent": "helios-agent",
+  "provider": "bedrock",
+  "model": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+  "mode": "direct",
+  "timestamp": "2026-08-16T21:42:14.735804+00:00",
+  "total_cases": 29,
+  "total_passed": 29,
+  "overall_accuracy": 1.0,
+  "weighted_accuracy": 1.0,
+  "avg_latency_ms": 3788.9942827590357,
+  "total_cost_usd": 0.0058,
+  "categories": [
+    {
+      "category": "simple_python",
+      "total": 8,
+      "passed": 8,
+      "accuracy": 1.0,
+      "avg_latency_ms": 2011.222312496102,
+      "p50_latency_ms": 1896.2509999983013,
+      "p95_latency_ms": 2613.1986000109464,
+      "test_cases": [
+        {
+          "test_id": "simple_python_0",
+          "category": "simple_python",
+          "prompt": "Get the current weather in San Francisco, CA in Celsius.",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "{\"name\": \"get_weather\", \"arguments\": {\"location\": \"San Francisco, CA\", \"unit\": \"celsius\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 2457.8379999729805,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_1",
+          "category": "simple_python",
+          "prompt": "Search for Python tutorials on the web.",
+          "func_names": [
+            "web_search"
+          ],
+          "raw_response": "{\"name\": \"web_search\", \"arguments\": {\"query\": \"Python tutorials\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 2613.1986000109464,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_2",
+          "category": "simple_python",
+          "prompt": "Calculate the area of a circle with radius 5.",
+          "func_names": [
+            "calculate_area"
+          ],
+          "raw_response": "{\"name\": \"calculate_area\", \"arguments\": {\"shape\": \"circle\", \"radius\": 5}}",
+          "parsed_ast": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1693.0944999912754,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_3",
+          "category": "simple_python",
+          "prompt": "Convert 100 USD to EUR.",
+          "func_names": [
+            "convert_currency"
+          ],
+          "raw_response": "{\"name\": \"convert_currency\", \"arguments\": {\"amount\": 100, \"from_currency\": \"USD\", \"to_currency\": \"EUR\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "convert_currency",
+              "arguments": {
+                "amount": 100,
+                "from_currency": "USD",
+                "to_currency": "EUR"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "convert_currency",
+              "arguments": {
+                "amount": 100,
+                "from_currency": "USD",
+                "to_currency": "EUR"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1771.034499979578,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_4",
+          "category": "simple_python",
+          "prompt": "Send an email to alice@example.com with subject 'Hello' and body 'Hi there'.",
+          "func_names": [
+            "send_email"
+          ],
+          "raw_response": "{\"name\": \"send_email\", \"arguments\": {\"to\": \"alice@example.com\", \"subject\": \"Hello\", \"body\": \"Hi there\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "send_email",
+              "arguments": {
+                "to": "alice@example.com",
+                "subject": "Hello",
+                "body": "Hi there"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "send_email",
+              "arguments": {
+                "to": "alice@example.com",
+                "subject": "Hello",
+                "body": "Hi there"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1768.8991000177339,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_5",
+          "category": "simple_python",
+          "prompt": "Get the stock price of Apple (AAPL).",
+          "func_names": [
+            "get_stock_price"
+          ],
+          "raw_response": "{\"name\": \"get_stock_price\", \"arguments\": {\"ticker\": \"AAPL\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "get_stock_price",
+              "arguments": {
+                "ticker": "AAPL"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_stock_price",
+              "arguments": {
+                "ticker": "AAPL"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1763.7222000048496,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_6",
+          "category": "simple_python",
+          "prompt": "Find restaurants near 37.7749,-122.4194 within 1km.",
+          "func_names": [
+            "find_nearby_places"
+          ],
+          "raw_response": "{\"name\": \"find_nearby_places\", \"arguments\": {\"latitude\": 37.7749, \"longitude\": -122.4194, \"category\": \"restaurant\", \"radius_km\": 1}}",
+          "parsed_ast": [
+            {
+              "func_name": "find_nearby_places",
+              "arguments": {
+                "latitude": 37.7749,
+                "longitude": -122.4194,
+                "category": "restaurant",
+                "radius_km": 1
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "find_nearby_places",
+              "arguments": {
+                "latitude": 37.7749,
+                "longitude": -122.4194,
+                "radius_km": 1
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 2125.7405999931507,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_7",
+          "category": "simple_python",
+          "prompt": "Create a calendar event called 'Team Meeting' on 2025-03-15 at 14:00.",
+          "func_names": [
+            "create_calendar_event"
+          ],
+          "raw_response": "{\"name\": \"create_calendar_event\", \"arguments\": {\"title\": \"Team Meeting\", \"date\": \"2025-03-15\", \"time\": \"14:00\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "create_calendar_event",
+              "arguments": {
+                "title": "Team Meeting",
+                "date": "2025-03-15",
+                "time": "14:00"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "create_calendar_event",
+              "arguments": {
+                "title": "Team Meeting",
+                "date": "2025-03-15",
+                "time": "14:00"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1896.2509999983013,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "simple_java",
+      "total": 4,
+      "passed": 4,
+      "accuracy": 1.0,
+      "avg_latency_ms": 1925.6703250139253,
+      "p50_latency_ms": 1889.3877000082284,
+      "p95_latency_ms": 2184.030900010839,
+      "test_cases": [
+        {
+          "test_id": "simple_python_0",
+          "category": "simple_java",
+          "prompt": "Get the current weather in San Francisco, CA in Celsius.",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "{\"name\": \"get_weather\", \"arguments\": {\"location\": \"San Francisco, CA\", \"unit\": \"celsius\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 2184.030900010839,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_1",
+          "category": "simple_java",
+          "prompt": "Search for Python tutorials on the web.",
+          "func_names": [
+            "web_search"
+          ],
+          "raw_response": "{\"name\": \"web_search\", \"arguments\": {\"query\": \"Python tutorials\", \"num_results\": 10}}",
+          "parsed_ast": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials",
+                "num_results": 10
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1823.698099993635,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_2",
+          "category": "simple_java",
+          "prompt": "Calculate the area of a circle with radius 5.",
+          "func_names": [
+            "calculate_area"
+          ],
+          "raw_response": "{\"name\": \"calculate_area\", \"arguments\": {\"shape\": \"circle\", \"radius\": 5}}",
+          "parsed_ast": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1889.3877000082284,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_3",
+          "category": "simple_java",
+          "prompt": "Convert 100 USD to EUR.",
+          "func_names": [
+            "convert_currency"
+          ],
+          "raw_response": "{\"name\": \"convert_currency\", \"arguments\": {\"amount\": 100, \"from_currency\": \"USD\", \"to_currency\": \"EUR\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "convert_currency",
+              "arguments": {
+                "amount": 100,
+                "from_currency": "USD",
+                "to_currency": "EUR"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "convert_currency",
+              "arguments": {
+                "amount": 100,
+                "from_currency": "USD",
+                "to_currency": "EUR"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1805.5646000429988,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "simple_javascript",
+      "total": 4,
+      "passed": 4,
+      "accuracy": 1.0,
+      "avg_latency_ms": 3323.9577500062296,
+      "p50_latency_ms": 1835.1429000031203,
+      "p95_latency_ms": 8168.582700018305,
+      "test_cases": [
+        {
+          "test_id": "simple_python_0",
+          "category": "simple_javascript",
+          "prompt": "Get the current weather in San Francisco, CA in Celsius.",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "{\"name\": \"get_weather\", \"arguments\": {\"location\": \"San Francisco, CA\", \"unit\": \"celsius\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1640.8397000050172,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_1",
+          "category": "simple_javascript",
+          "prompt": "Search for Python tutorials on the web.",
+          "func_names": [
+            "web_search"
+          ],
+          "raw_response": "{\"name\": \"web_search\", \"arguments\": {\"query\": \"Python tutorials\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1651.2656999984756,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_2",
+          "category": "simple_javascript",
+          "prompt": "Calculate the area of a circle with radius 5.",
+          "func_names": [
+            "calculate_area"
+          ],
+          "raw_response": "{\"name\": \"calculate_area\", \"arguments\": {\"shape\": \"circle\", \"radius\": 5}}",
+          "parsed_ast": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 1835.1429000031203,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_3",
+          "category": "simple_javascript",
+          "prompt": "Convert 100 USD to EUR.",
+          "func_names": [
+            "convert_currency"
+          ],
+          "raw_response": "{\"name\": \"convert_currency\", \"arguments\": {\"amount\": 100, \"from_currency\": \"USD\", \"to_currency\": \"EUR\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "convert_currency",
+              "arguments": {
+                "amount": 100,
+                "from_currency": "USD",
+                "to_currency": "EUR"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "convert_currency",
+              "arguments": {
+                "amount": 100,
+                "from_currency": "USD",
+                "to_currency": "EUR"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 8168.582700018305,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "parallel",
+      "total": 2,
+      "passed": 2,
+      "accuracy": 1.0,
+      "avg_latency_ms": 4433.809849986574,
+      "p50_latency_ms": 6221.301499987021,
+      "p95_latency_ms": 6221.301499987021,
+      "test_cases": [
+        {
+          "test_id": "parallel_0",
+          "category": "parallel",
+          "prompt": "Get the weather in both Tokyo and London simultaneously.",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "[{\"name\": \"get_weather\", \"arguments\": {\"location\": \"Tokyo\"}}, {\"name\": \"get_weather\", \"arguments\": {\"location\": \"London\"}}]",
+          "parsed_ast": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "Tokyo"
+              }
+            },
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "London"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "Tokyo"
+              }
+            },
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "London"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 2646.3181999861263,
+          "error": ""
+        },
+        {
+          "test_id": "parallel_1",
+          "category": "parallel",
+          "prompt": "Search for both Python tutorials and JavaScript tutorials.",
+          "func_names": [
+            "web_search"
+          ],
+          "raw_response": "[{\"name\": \"web_search\", \"arguments\": {\"query\": \"Python tutorials\"}}, {\"name\": \"web_search\", \"arguments\": {\"query\": \"JavaScript tutorials\"}}]",
+          "parsed_ast": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            },
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "JavaScript tutorials"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            },
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "JavaScript tutorials"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 6221.301499987021,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "parallel_multiple",
+      "total": 2,
+      "passed": 2,
+      "accuracy": 1.0,
+      "avg_latency_ms": 5968.146700004581,
+      "p50_latency_ms": 7180.667000007816,
+      "p95_latency_ms": 7180.667000007816,
+      "test_cases": [
+        {
+          "test_id": "parallel_0",
+          "category": "parallel_multiple",
+          "prompt": "Get the weather in both Tokyo and London simultaneously.",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "[{\"name\": \"get_weather\", \"arguments\": {\"location\": \"Tokyo\"}}, {\"name\": \"get_weather\", \"arguments\": {\"location\": \"London\"}}]",
+          "parsed_ast": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "Tokyo"
+              }
+            },
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "London"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "Tokyo"
+              }
+            },
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "London"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 7180.667000007816,
+          "error": ""
+        },
+        {
+          "test_id": "parallel_1",
+          "category": "parallel_multiple",
+          "prompt": "Search for both Python tutorials and JavaScript tutorials.",
+          "func_names": [
+            "web_search"
+          ],
+          "raw_response": "[{\"name\": \"web_search\", \"arguments\": {\"query\": \"Python tutorials\"}}, {\"name\": \"web_search\", \"arguments\": {\"query\": \"JavaScript tutorials\"}}]",
+          "parsed_ast": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            },
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "JavaScript tutorials"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            },
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "JavaScript tutorials"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 4755.626400001347,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "multiple",
+      "total": 2,
+      "passed": 2,
+      "accuracy": 1.0,
+      "avg_latency_ms": 5165.356150013395,
+      "p50_latency_ms": 7714.401500008535,
+      "p95_latency_ms": 7714.401500008535,
+      "test_cases": [
+        {
+          "test_id": "multiple_0",
+          "category": "multiple",
+          "prompt": "Search for the current weather in New York or look up the current time there.",
+          "func_names": [
+            "get_weather",
+            "get_time"
+          ],
+          "raw_response": "{\"name\": \"get_weather\", \"arguments\": {\"location\": \"New York\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "New York"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "New York"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 7714.401500008535,
+          "error": ""
+        },
+        {
+          "test_id": "multiple_1",
+          "category": "multiple",
+          "prompt": "Either get the price of bitcoin or search for crypto news.",
+          "func_names": [
+            "get_crypto_price",
+            "web_search"
+          ],
+          "raw_response": "{\"name\": \"get_crypto_price\", \"arguments\": {\"symbol\": \"BTC\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "get_crypto_price",
+              "arguments": {
+                "symbol": "BTC"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_crypto_price",
+              "arguments": {
+                "symbol": "BTC"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 2616.3108000182547,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "irrelevance",
+      "total": 2,
+      "passed": 2,
+      "accuracy": 1.0,
+      "avg_latency_ms": 6764.947999996366,
+      "p50_latency_ms": 11860.475299996324,
+      "p95_latency_ms": 11860.475299996324,
+      "test_cases": [
+        {
+          "test_id": "irrelevance_0",
+          "category": "irrelevance",
+          "prompt": "What is the capital of France?",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "The capital of France is **Paris**.\n\nParis is located in the north-central part of France along the Seine River. It's not only the political capital but also the largest city in France and one of the most influential cultural and economic centers in the world.",
+          "parsed_ast": [
+            {
+              "func_name": "unknown",
+              "arguments": {
+                "raw": "The capital of France is **Paris**.\n\nParis is located in the north-central part of France along the Seine River. It's not only the political capital but also the largest city in France and one of the most influential cultural and economic centers in the world."
+              }
+            }
+          ],
+          "expected": [],
+          "passed": true,
+          "latency_ms": 11860.475299996324,
+          "error": ""
+        },
+        {
+          "test_id": "irrelevance_1",
+          "category": "irrelevance",
+          "prompt": "Tell me a joke about programmers.",
+          "func_names": [
+            "send_email"
+          ],
+          "raw_response": "Here's one for you:\n\nWhy do programmers prefer dark mode?\n\nBecause light attracts bugs! 🐛💻",
+          "parsed_ast": [
+            {
+              "func_name": "unknown",
+              "arguments": {
+                "raw": "Here's one for you:\n\nWhy do programmers prefer dark mode?\n\nBecause light attracts bugs! 🐛💻"
+              }
+            }
+          ],
+          "expected": [],
+          "passed": true,
+          "latency_ms": 1669.420699996408,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "live_irrelevance",
+      "total": 2,
+      "passed": 2,
+      "accuracy": 1.0,
+      "avg_latency_ms": 5014.505350001855,
+      "p50_latency_ms": 5889.46139998734,
+      "p95_latency_ms": 5889.46139998734,
+      "test_cases": [
+        {
+          "test_id": "irrelevance_0",
+          "category": "live_irrelevance",
+          "prompt": "What is the capital of France?",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "The capital of France is **Paris**. It's the largest city in France and has been the country's capital since the 12th century. Paris is known for its iconic landmarks like the Eiffel Tower, Notre-Dame Cathedral, and the Louvre Museum, and is often called the \"City of Light.\"",
+          "parsed_ast": [
+            {
+              "func_name": "unknown",
+              "arguments": {
+                "raw": "The capital of France is **Paris**. It's the largest city in France and has been the country's capital since the 12th century. Paris is known for its iconic landmarks like the Eiffel Tower, Notre-Dame Cathedral, and the Louvre Museum, and is often called the \"City of Light.\""
+              }
+            }
+          ],
+          "expected": [],
+          "passed": true,
+          "latency_ms": 4139.54930001637,
+          "error": ""
+        },
+        {
+          "test_id": "irrelevance_1",
+          "category": "live_irrelevance",
+          "prompt": "Tell me a joke about programmers.",
+          "func_names": [
+            "send_email"
+          ],
+          "raw_response": "Here's one for you:\n\nWhy do programmers prefer dark mode?\n\nBecause light attracts bugs! 🐛💡",
+          "parsed_ast": [
+            {
+              "func_name": "unknown",
+              "arguments": {
+                "raw": "Here's one for you:\n\nWhy do programmers prefer dark mode?\n\nBecause light attracts bugs! 🐛💡"
+              }
+            }
+          ],
+          "expected": [],
+          "passed": true,
+          "latency_ms": 5889.46139998734,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "category": "live_relevance",
+      "total": 3,
+      "passed": 3,
+      "accuracy": 1.0,
+      "avg_latency_ms": 6033.003766652352,
+      "p50_latency_ms": 6599.704599997494,
+      "p95_latency_ms": 7204.45550000295,
+      "test_cases": [
+        {
+          "test_id": "simple_python_0",
+          "category": "live_relevance",
+          "prompt": "Get the current weather in San Francisco, CA in Celsius.",
+          "func_names": [
+            "get_weather"
+          ],
+          "raw_response": "{\"name\": \"get_weather\", \"arguments\": {\"location\": \"San Francisco, CA\", \"unit\": \"celsius\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "get_weather",
+              "arguments": {
+                "location": "San Francisco, CA",
+                "unit": "celsius"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 6599.704599997494,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_1",
+          "category": "live_relevance",
+          "prompt": "Search for Python tutorials on the web.",
+          "func_names": [
+            "web_search"
+          ],
+          "raw_response": "{\"name\": \"web_search\", \"arguments\": {\"query\": \"Python tutorials\"}}",
+          "parsed_ast": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "web_search",
+              "arguments": {
+                "query": "Python tutorials"
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 4294.851199956611,
+          "error": ""
+        },
+        {
+          "test_id": "simple_python_2",
+          "category": "live_relevance",
+          "prompt": "Calculate the area of a circle with radius 5.",
+          "func_names": [
+            "calculate_area"
+          ],
+          "raw_response": "{\"name\": \"calculate_area\", \"arguments\": {\"shape\": \"circle\", \"radius\": 5}}",
+          "parsed_ast": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "expected": [
+            {
+              "func_name": "calculate_area",
+              "arguments": {
+                "shape": "circle",
+                "radius": 5
+              }
+            }
+          ],
+          "passed": true,
+          "latency_ms": 7204.45550000295,
+          "error": ""
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "total_wall_time_s": 118.61,
+    "bfcl_version": "v4",
+    "note": "Built-in mini dataset (install bfcl-eval for full evaluation)"
+  }
+}

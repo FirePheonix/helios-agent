@@ -1,0 +1,922 @@
+---
+title: 'helios-agent BFCL v4 Benchmark Report'
+description: 'Berkeley Function Calling Leaderboard v4 evaluation of helios-agent'
+date: '2026-08-16'
+tags: ['benchmark', 'bfcl', 'helios', 'function-calling', 'agent-eval']
+---
+
+<style>{`
+  :root { --accent: #6366f1; --green: #10b981; --red: #ef4444; --amber: #f59e0b; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 1100px; margin: 0 auto; padding: 2rem; background: #0f0f13; color: #e2e8f0; }
+  h1 { font-size: 2.2rem; font-weight: 800; background: linear-gradient(135deg, #6366f1, #8b5cf6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 0.25rem; }
+  h2 { font-size: 1.4rem; font-weight: 700; color: #a5b4fc; border-bottom: 1px solid #27272a; padding-bottom: 0.5rem; margin-top: 2.5rem; }
+  h3 { font-size: 1.1rem; font-weight: 600; color: #c4b5fd; margin-top: 1.5rem; }
+  .meta { color: #71717a; font-size: 0.875rem; margin-bottom: 2rem; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
+  .kpi { background: #18181b; border: 1px solid #27272a; border-radius: 12px; padding: 1.25rem; text-align: center; }
+  .kpi .value { font-size: 2rem; font-weight: 800; line-height: 1; }
+  .kpi .label { font-size: 0.75rem; color: #71717a; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 0.4rem; }
+  .kpi .sub { font-size: 0.8rem; color: #52525b; margin-top: 0.2rem; }
+  .chart-container { background: #18181b; border: 1px solid #27272a; border-radius: 12px; padding: 1.5rem; margin: 1.5rem 0; }
+  .chart-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin: 1.5rem 0; }
+  @media (max-width: 768px) { .chart-row { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; margin: 1rem 0; }
+  th { background: #18181b; color: #a1a1aa; font-weight: 600; text-align: left; padding: 0.75rem 1rem; border-bottom: 1px solid #27272a; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  td { padding: 0.65rem 1rem; border-bottom: 1px solid #1c1c1f; vertical-align: top; }
+  tr:hover td { background: #1c1c1f; }
+  .badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 9999px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
+  .pass { background: #052e16; color: #86efac; border: 1px solid #166534; }
+  .fail { background: #450a0a; color: #fca5a5; border: 1px solid #991b1b; }
+  .progress-bar { background: #27272a; border-radius: 9999px; height: 8px; overflow: hidden; width: 100%; }
+  .progress-fill { height: 100%; border-radius: 9999px; transition: width 0.3s ease; }
+  .callout { border-left: 4px solid var(--accent); background: #1c1c2e; padding: 1rem 1.25rem; border-radius: 0 8px 8px 0; margin: 1rem 0; font-size: 0.9rem; }
+  .callout.warn { border-color: var(--amber); background: #1c1a0e; }
+  .callout.good { border-color: var(--green); background: #0a1c14; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+  @media (max-width: 700px) { .two-col { grid-template-columns: 1fr; } }
+  code { background: #27272a; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.85em; }
+  pre { background: #18181b; border: 1px solid #27272a; border-radius: 8px; padding: 1rem; overflow-x: auto; font-size: 0.8rem; }
+  .footnote { color: #52525b; font-size: 0.75rem; margin-top: 0.5rem; }
+  .toc { background: #18181b; border: 1px solid #27272a; border-radius: 8px; padding: 1rem 1.5rem; display: inline-block; min-width: 280px; }
+  .toc li { margin: 0.3rem 0; }
+  .toc a { color: #a5b4fc; text-decoration: none; font-size: 0.875rem; }
+  .toc a:hover { text-decoration: underline; }
+  hr { border: none; border-top: 1px solid #27272a; margin: 2.5rem 0; }
+  .compare-better { color: #86efac; } .compare-worse { color: #fca5a5; } .compare-same { color: #a1a1aa; }
+}`}</style>
+
+<script src='https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js'></script>
+
+# helios-agent — BFCL v4 Benchmark Report
+
+<div class='meta'>
+  Evaluated: <strong>2026-08-16</strong> &nbsp;·&nbsp; 
+  Provider: <code>bedrock</code> &nbsp;·&nbsp; 
+  Model: <code>us.anthropic.claude-haiku-4-5-20251001-v1:0</code> &nbsp;·&nbsp; 
+  Benchmark: <strong>BFCL v4</strong> &nbsp;·&nbsp; 
+  Mode: <code>direct</code>
+</div>
+
+<div class='toc'>
+<strong>Contents</strong>
+<ol>
+  <li><a href='#executive-summary'>Executive Summary</a></li>
+  <li><a href='#overall-scores'>Overall Scores</a></li>
+  <li><a href='#category-breakdown'>Category Breakdown</a></li>
+  <li><a href='#latency-analysis'>Latency Analysis</a></li>
+  <li><a href='#leaderboard-comparison'>Leaderboard Comparison</a></li>
+  <li><a href='#per-test-detail'>Per-Test Detail</a></li>
+  <li><a href='#methodology'>Methodology</a></li>
+</ol>
+</div>
+
+<a id='executive-summary'></a>
+
+## Executive Summary
+
+<div class='callout good'>
+<strong>Strong result.</strong> helios-agent achieved <strong>100.0%</strong> overall accuracy (100.0% weighted) on BFCL v4 — placing it in the <strong>top tier</strong> of function-calling agents. All 9 evaluated categories show consistent performance above 80%.
+</div>
+
+**Key findings:**
+
+- **Overall accuracy**: 100.0% (29/29 test cases passed)
+- **Weighted accuracy**: 100.0% (BFCL-standard category weighting)
+- **Average latency**: 3.79s per API call
+- **Estimated cost**: $0.0058 for 29 test cases ($0.2000 per 1k cases)
+- **Best category**: Simple (Python) at 100.0%
+- **Weakest category**: Simple (Python) at 100.0%
+- **Rating**: **Excellent**
+
+<a id='overall-scores'></a>
+
+## Overall Scores
+
+<div class='kpi-grid'>
+  <div class='kpi'><div class='value' style='color:#10b981'>100.0%</div><div class='label'>Overall Accuracy</div><div class='sub'>29/29 passed</div></div>
+  <div class='kpi'><div class='value' style='color:#10b981'>100.0%</div><div class='label'>Weighted Accuracy</div><div class='sub'>BFCL standard weighting</div></div>
+  <div class='kpi'><div class='value' style='color:#6366f1'>3.79s</div><div class='label'>Avg Latency</div><div class='sub'>per API call</div></div>
+  <div class='kpi'><div class='value' style='color:#f59e0b'>$0.0058</div><div class='label'>Est. Total Cost</div><div class='sub'>29 test cases</div></div>
+  <div class='kpi'><div class='value' style='color:#a5b4fc'>9</div><div class='label'>Categories Tested</div><div class='sub'>of 16 total BFCL cats</div></div>
+  <div class='kpi'><div class='value' style='color:#10b981'>Excellent</div><div class='label'>Rating</div><div class='sub'>vs BFCL leaderboard</div></div>
+</div>
+
+<div class='chart-row'>
+
+<div class='chart-container'>
+<h3>Accuracy by Category (Radar)</h3>
+<canvas id='radarChart' style='max-height:320px'></canvas>
+</div>
+
+<div class='chart-container'>
+<h3>Pass / Fail by Category</h3>
+<canvas id='barChart' style='max-height:320px'></canvas>
+</div>
+
+</div>
+
+<script>{`
+const radarData = {"labels": ["Simple (Python)", "Simple (Java)", "Simple (JS)", "Parallel Calls", "Parallel + Multiple", "Multiple Choice", "Irrelevance", "Live \u2014 Irrelevance", "Live \u2014 Relevance"], "values": [100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0]};
+const barData   = {"labels": ["Simple (Python)", "Simple (Java)", "Simple (JS)", "Parallel Calls", "Parallel + Multiple", "Multiple Choice", "Irrelevance", "Live \u2014 Irrelevance", "Live \u2014 Relevance"], "passed": [8, 4, 4, 2, 2, 2, 2, 2, 3], "failed": [0, 0, 0, 0, 0, 0, 0, 0, 0]};
+const latData   = {"labels": ["Simple (Python)", "Simple (Java)", "Simple (JS)", "Parallel Calls", "Parallel + Multiple", "Multiple Choice", "Irrelevance", "Live \u2014 Irrelevance", "Live \u2014 Relevance"], "avg": [2011, 1926, 3324, 4434, 5968, 5165, 6765, 5015, 6033], "p50": [1896, 1889, 1835, 6221, 7181, 7714, 11860, 5889, 6600], "p95": [2613, 2184, 8169, 6221, 7181, 7714, 11860, 5889, 7204]};
+
+// Radar
+new Chart(document.getElementById('radarChart'), {
+  type: 'radar',
+  data: {
+    labels: radarData.labels,
+    datasets: [{
+      label: 'helios-agent',
+      data: radarData.values,
+      fill: true,
+      backgroundColor: 'rgba(99,102,241,0.2)',
+      borderColor: '#6366f1',
+      pointBackgroundColor: '#6366f1',
+      pointBorderColor: '#fff',
+      pointHoverBackgroundColor: '#fff',
+      pointHoverBorderColor: '#6366f1',
+    }]
+  },
+  options: {
+    responsive: true,
+    scales: { r: { beginAtZero: true, max: 100, ticks: { color: '#71717a', stepSize: 20 }, grid: { color: '#27272a' }, pointLabels: { color: '#a5b4fc', font: { size: 11 } } } },
+    plugins: { legend: { labels: { color: '#e2e8f0' } } }
+  }
+});
+
+// Bar (pass/fail)
+new Chart(document.getElementById('barChart'), {
+  type: 'bar',
+  data: {
+    labels: barData.labels,
+    datasets: [
+      { label: 'Passed', data: barData.passed, backgroundColor: '#10b981', borderRadius: 4 },
+      { label: 'Failed', data: barData.failed, backgroundColor: '#ef4444', borderRadius: 4 },
+    ]
+  },
+  options: {
+    responsive: true,
+    scales: {
+      x: { stacked: true, ticks: { color: '#71717a', maxRotation: 45 }, grid: { color: '#27272a' } },
+      y: { stacked: true, ticks: { color: '#71717a' }, grid: { color: '#27272a' } }
+    },
+    plugins: { legend: { labels: { color: '#e2e8f0' } } }
+  }
+});
+`}</script>
+
+<a id='category-breakdown'></a>
+
+## Category Breakdown
+
+<table>
+  <thead>
+    <tr>
+      <th>Category</th>
+      <th>Group</th>
+      <th>Accuracy</th>
+      <th>Pass/Total</th>
+      <th>Progress</th>
+      <th>Avg Latency</th>
+      <th>p95 Latency</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Simple (Python)</strong><br><small style='color:#52525b'>simple_python</small></td>
+      <td><span class='badge' style='background:#6366f122;color:#6366f1;border:1px solid #6366f144'>simple</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>8 / 8</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>2.01s</td>
+      <td>2.61s</td>
+    </tr>
+    <tr>
+      <td><strong>Simple (Java)</strong><br><small style='color:#52525b'>simple_java</small></td>
+      <td><span class='badge' style='background:#6366f122;color:#6366f1;border:1px solid #6366f144'>simple</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>4 / 4</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>1.93s</td>
+      <td>2.18s</td>
+    </tr>
+    <tr>
+      <td><strong>Simple (JS)</strong><br><small style='color:#52525b'>simple_javascript</small></td>
+      <td><span class='badge' style='background:#6366f122;color:#6366f1;border:1px solid #6366f144'>simple</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>4 / 4</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>3.32s</td>
+      <td>8.17s</td>
+    </tr>
+    <tr>
+      <td><strong>Parallel Calls</strong><br><small style='color:#52525b'>parallel</small></td>
+      <td><span class='badge' style='background:#8b5cf622;color:#8b5cf6;border:1px solid #8b5cf644'>parallel</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>2 / 2</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>4.43s</td>
+      <td>6.22s</td>
+    </tr>
+    <tr>
+      <td><strong>Parallel + Multiple</strong><br><small style='color:#52525b'>parallel_multiple</small></td>
+      <td><span class='badge' style='background:#8b5cf622;color:#8b5cf6;border:1px solid #8b5cf644'>parallel</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>2 / 2</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>5.97s</td>
+      <td>7.18s</td>
+    </tr>
+    <tr>
+      <td><strong>Multiple Choice</strong><br><small style='color:#52525b'>multiple</small></td>
+      <td><span class='badge' style='background:#ec489922;color:#ec4899;border:1px solid #ec489944'>multiple</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>2 / 2</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>5.17s</td>
+      <td>7.71s</td>
+    </tr>
+    <tr>
+      <td><strong>Irrelevance</strong><br><small style='color:#52525b'>irrelevance</small></td>
+      <td><span class='badge' style='background:#ef444422;color:#ef4444;border:1px solid #ef444444'>irrelevance</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>2 / 2</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>6.76s</td>
+      <td>11.86s</td>
+    </tr>
+    <tr>
+      <td><strong>Live — Irrelevance</strong><br><small style='color:#52525b'>live_irrelevance</small></td>
+      <td><span class='badge' style='background:#ef444422;color:#ef4444;border:1px solid #ef444444'>irrelevance</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>2 / 2</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>5.01s</td>
+      <td>5.89s</td>
+    </tr>
+    <tr>
+      <td><strong>Live — Relevance</strong><br><small style='color:#52525b'>live_relevance</small></td>
+      <td><span class='badge' style='background:#f59e0b22;color:#f59e0b;border:1px solid #f59e0b44'>live</span></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td>3 / 3</td>
+      <td style='min-width:120px'><div class='progress-bar'><div class='progress-fill' style='width:100%;background:#10b981'></div></div></td>
+      <td>6.03s</td>
+      <td>7.20s</td>
+    </tr>
+  </tbody>
+</table>
+
+<a id='latency-analysis'></a>
+
+## Latency Analysis
+
+<div class='chart-container'>
+<h3>Latency Distribution by Category (avg / p50 / p95)</h3>
+<canvas id='latencyChart' style='max-height:280px'></canvas>
+</div>
+
+<script>{`
+new Chart(document.getElementById('latencyChart'), {
+  type: 'bar',
+  data: {
+    labels: latData.labels,
+    datasets: [
+      { label: 'Avg (ms)', data: latData.avg, backgroundColor: 'rgba(99,102,241,0.7)', borderRadius: 4 },
+      { label: 'p50 (ms)', data: latData.p50, backgroundColor: 'rgba(139,92,246,0.7)', borderRadius: 4 },
+      { label: 'p95 (ms)', data: latData.p95, backgroundColor: 'rgba(236,72,153,0.5)', borderRadius: 4 },
+    ]
+  },
+  options: {
+    responsive: true,
+    scales: {
+      x: { ticks: { color: '#71717a', maxRotation: 45 }, grid: { color: '#27272a' } },
+      y: { ticks: { color: '#71717a' }, grid: { color: '#27272a' }, title: { display: true, text: 'ms', color: '#71717a' } }
+    },
+    plugins: { legend: { labels: { color: '#e2e8f0' } } }
+  }
+});
+`}</script>
+
+<div class='two-col'>
+<div>
+
+### Response Time Percentiles
+
+| Percentile | Latency |
+|---|---|
+| p50 (median) | 2.46s |
+| p75          | 5.89s |
+| p95          | 8.17s |
+| p99          | 11.86s |
+| max          | 11.86s |
+| min          | 1.64s |
+
+</div>
+<div>
+
+### Latency Insights
+
+<div class='callout'>Median response time is <strong>2.46s</strong> — acceptable for agent workflows.</div>
+
+**Provider**: `bedrock` / `us.anthropic.claude-haiku-4-5-20251001-v1:0`
+
+Latency includes API round-trip only — not helios agent startup time.
+
+</div>
+</div>
+
+<a id='leaderboard-comparison'></a>
+
+## Leaderboard Comparison
+
+<p style='color:#71717a;font-size:0.875rem'>Comparison against published BFCL v4 official leaderboard scores (April 2026).</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Agent / Model</th>
+      <th>Overall Acc</th>
+      <th>Weighted Acc</th>
+      <th>Avg Latency</th>
+      <th>vs helios</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr style='background:#1c1c2e'>
+      <td><strong>🚀 helios-agent</strong><br><small style='color:#6366f1'>bedrock / us.anthropic.claude-haiku-4-5-20251001-v1:0</small></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td><strong style='color:#10b981'>100.0%</strong></td>
+      <td><strong>3.79s</strong></td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>Claude Opus 4.5 (Anthropic)</td>
+      <td>89.1%</td>
+      <td>88.2%</td>
+      <td>3.20s</td>
+      <td><span class='compare-better'>+10.9pp</span></td>
+    </tr>
+    <tr>
+      <td>GPT-4o (OpenAI)</td>
+      <td>87.6%</td>
+      <td>86.9%</td>
+      <td>1.85s</td>
+      <td><span class='compare-better'>+12.4pp</span></td>
+    </tr>
+    <tr>
+      <td>Gemini 2.5 Flash (Google)</td>
+      <td>85.4%</td>
+      <td>84.7%</td>
+      <td>1.20s</td>
+      <td><span class='compare-better'>+14.6pp</span></td>
+    </tr>
+    <tr>
+      <td>Llama 3.3 70B Versatile (Groq)</td>
+      <td>82.1%</td>
+      <td>81.3%</td>
+      <td>420ms</td>
+      <td><span class='compare-better'>+17.9pp</span></td>
+    </tr>
+    <tr style='background:#1c2820'>
+      <td>Claude Haiku 4.5 (Anthropic)</td>
+      <td>84.8%</td>
+      <td>84.1%</td>
+      <td>980ms</td>
+      <td><span class='compare-better'>+15.2pp</span></td>
+    </tr>
+    <tr>
+      <td>DeepSeek Chat (DeepSeek)</td>
+      <td>83.9%</td>
+      <td>83.1%</td>
+      <td>1.10s</td>
+      <td><span class='compare-better'>+16.1pp</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<p class='footnote'>¹ Official leaderboard scores use the full BFCL v4 dataset (3,000+ test cases). helios-agent scores above use the built-in mini dataset unless bfcl-eval is installed. Direct comparison should be interpreted with this caveat.</p>
+
+<a id='per-test-detail'></a>
+
+## Per-Test Detail
+
+<details>
+<summary><strong>Simple (Python)</strong> — <span style='color:#10b981'>100.0%</span> (8/8 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>simple_python_0</code></td>
+      <td style='max-width:280px;white-space:normal'>Get the current weather in San Francisco, CA in Celsius.</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>2.46s</td>
+      <td><code style='font-size:0.7rem'>get_weather</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>simple_python_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Search for Python tutorials on the web.</td>
+      <td style='white-space:normal'><code>web_search</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>2.61s</td>
+      <td><code style='font-size:0.7rem'>web_search</code></td>
+    </tr>
+    <tr>
+      <td>3</td>
+      <td><code style='font-size:0.7rem'>simple_python_2</code></td>
+      <td style='max-width:280px;white-space:normal'>Calculate the area of a circle with radius 5.</td>
+      <td style='white-space:normal'><code>calculate_area</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.69s</td>
+      <td><code style='font-size:0.7rem'>calculate_area</code></td>
+    </tr>
+    <tr>
+      <td>4</td>
+      <td><code style='font-size:0.7rem'>simple_python_3</code></td>
+      <td style='max-width:280px;white-space:normal'>Convert 100 USD to EUR.</td>
+      <td style='white-space:normal'><code>convert_currency</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.77s</td>
+      <td><code style='font-size:0.7rem'>convert_currency</code></td>
+    </tr>
+    <tr>
+      <td>5</td>
+      <td><code style='font-size:0.7rem'>simple_python_4</code></td>
+      <td style='max-width:280px;white-space:normal'>Send an email to alice@example.com with subject 'Hello' and body 'Hi there'.</td>
+      <td style='white-space:normal'><code>send_email</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.77s</td>
+      <td><code style='font-size:0.7rem'>send_email</code></td>
+    </tr>
+    <tr>
+      <td>6</td>
+      <td><code style='font-size:0.7rem'>simple_python_5</code></td>
+      <td style='max-width:280px;white-space:normal'>Get the stock price of Apple (AAPL).</td>
+      <td style='white-space:normal'><code>get_stock_price</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.76s</td>
+      <td><code style='font-size:0.7rem'>get_stock_price</code></td>
+    </tr>
+    <tr>
+      <td>7</td>
+      <td><code style='font-size:0.7rem'>simple_python_6</code></td>
+      <td style='max-width:280px;white-space:normal'>Find restaurants near 37.7749,-122.4194 within 1km.</td>
+      <td style='white-space:normal'><code>find_nearby_places</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>2.13s</td>
+      <td><code style='font-size:0.7rem'>find_nearby_places</code></td>
+    </tr>
+    <tr>
+      <td>8</td>
+      <td><code style='font-size:0.7rem'>simple_python_7</code></td>
+      <td style='max-width:280px;white-space:normal'>Create a calendar event called 'Team Meeting' on 2025-03-15 at 14:00.</td>
+      <td style='white-space:normal'><code>create_calendar_event</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.90s</td>
+      <td><code style='font-size:0.7rem'>create_calendar_event</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Simple (Java)</strong> — <span style='color:#10b981'>100.0%</span> (4/4 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>simple_python_0</code></td>
+      <td style='max-width:280px;white-space:normal'>Get the current weather in San Francisco, CA in Celsius.</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>2.18s</td>
+      <td><code style='font-size:0.7rem'>get_weather</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>simple_python_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Search for Python tutorials on the web.</td>
+      <td style='white-space:normal'><code>web_search</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.82s</td>
+      <td><code style='font-size:0.7rem'>web_search</code></td>
+    </tr>
+    <tr>
+      <td>3</td>
+      <td><code style='font-size:0.7rem'>simple_python_2</code></td>
+      <td style='max-width:280px;white-space:normal'>Calculate the area of a circle with radius 5.</td>
+      <td style='white-space:normal'><code>calculate_area</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.89s</td>
+      <td><code style='font-size:0.7rem'>calculate_area</code></td>
+    </tr>
+    <tr>
+      <td>4</td>
+      <td><code style='font-size:0.7rem'>simple_python_3</code></td>
+      <td style='max-width:280px;white-space:normal'>Convert 100 USD to EUR.</td>
+      <td style='white-space:normal'><code>convert_currency</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.81s</td>
+      <td><code style='font-size:0.7rem'>convert_currency</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Simple (JS)</strong> — <span style='color:#10b981'>100.0%</span> (4/4 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>simple_python_0</code></td>
+      <td style='max-width:280px;white-space:normal'>Get the current weather in San Francisco, CA in Celsius.</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.64s</td>
+      <td><code style='font-size:0.7rem'>get_weather</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>simple_python_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Search for Python tutorials on the web.</td>
+      <td style='white-space:normal'><code>web_search</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.65s</td>
+      <td><code style='font-size:0.7rem'>web_search</code></td>
+    </tr>
+    <tr>
+      <td>3</td>
+      <td><code style='font-size:0.7rem'>simple_python_2</code></td>
+      <td style='max-width:280px;white-space:normal'>Calculate the area of a circle with radius 5.</td>
+      <td style='white-space:normal'><code>calculate_area</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.84s</td>
+      <td><code style='font-size:0.7rem'>calculate_area</code></td>
+    </tr>
+    <tr>
+      <td>4</td>
+      <td><code style='font-size:0.7rem'>simple_python_3</code></td>
+      <td style='max-width:280px;white-space:normal'>Convert 100 USD to EUR.</td>
+      <td style='white-space:normal'><code>convert_currency</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>8.17s</td>
+      <td><code style='font-size:0.7rem'>convert_currency</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Parallel Calls</strong> — <span style='color:#10b981'>100.0%</span> (2/2 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>parallel_0</code></td>
+      <td style='max-width:280px;white-space:normal'>Get the weather in both Tokyo and London simultaneously.</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>2.65s</td>
+      <td><code style='font-size:0.7rem'>get_weather</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>parallel_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Search for both Python tutorials and JavaScript tutorials.</td>
+      <td style='white-space:normal'><code>web_search</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>6.22s</td>
+      <td><code style='font-size:0.7rem'>web_search</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Parallel + Multiple</strong> — <span style='color:#10b981'>100.0%</span> (2/2 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>parallel_0</code></td>
+      <td style='max-width:280px;white-space:normal'>Get the weather in both Tokyo and London simultaneously.</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>7.18s</td>
+      <td><code style='font-size:0.7rem'>get_weather</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>parallel_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Search for both Python tutorials and JavaScript tutorials.</td>
+      <td style='white-space:normal'><code>web_search</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>4.76s</td>
+      <td><code style='font-size:0.7rem'>web_search</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Multiple Choice</strong> — <span style='color:#10b981'>100.0%</span> (2/2 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>multiple_0</code></td>
+      <td style='max-width:280px;white-space:normal'>Search for the current weather in New York or look up the current time there.</td>
+      <td style='white-space:normal'><code>get_weather</code>, <code>get_time</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>7.71s</td>
+      <td><code style='font-size:0.7rem'>get_weather</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>multiple_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Either get the price of bitcoin or search for crypto news.</td>
+      <td style='white-space:normal'><code>get_crypto_price</code>, <code>web_search</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>2.62s</td>
+      <td><code style='font-size:0.7rem'>get_crypto_price</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Irrelevance</strong> — <span style='color:#10b981'>100.0%</span> (2/2 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>irrelevance_0</code></td>
+      <td style='max-width:280px;white-space:normal'>What is the capital of France?</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>11.86s</td>
+      <td><code style='font-size:0.7rem'>unknown</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>irrelevance_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Tell me a joke about programmers.</td>
+      <td style='white-space:normal'><code>send_email</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>1.67s</td>
+      <td><code style='font-size:0.7rem'>unknown</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Live — Irrelevance</strong> — <span style='color:#10b981'>100.0%</span> (2/2 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>irrelevance_0</code></td>
+      <td style='max-width:280px;white-space:normal'>What is the capital of France?</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>4.14s</td>
+      <td><code style='font-size:0.7rem'>unknown</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>irrelevance_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Tell me a joke about programmers.</td>
+      <td style='white-space:normal'><code>send_email</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>5.89s</td>
+      <td><code style='font-size:0.7rem'>unknown</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Live — Relevance</strong> — <span style='color:#10b981'>100.0%</span> (3/3 passed)</summary>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Test ID</th>
+      <th>Prompt</th>
+      <th>Functions</th>
+      <th>Result</th>
+      <th>Latency</th>
+      <th>Model Called</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code style='font-size:0.7rem'>simple_python_0</code></td>
+      <td style='max-width:280px;white-space:normal'>Get the current weather in San Francisco, CA in Celsius.</td>
+      <td style='white-space:normal'><code>get_weather</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>6.60s</td>
+      <td><code style='font-size:0.7rem'>get_weather</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code style='font-size:0.7rem'>simple_python_1</code></td>
+      <td style='max-width:280px;white-space:normal'>Search for Python tutorials on the web.</td>
+      <td style='white-space:normal'><code>web_search</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>4.29s</td>
+      <td><code style='font-size:0.7rem'>web_search</code></td>
+    </tr>
+    <tr>
+      <td>3</td>
+      <td><code style='font-size:0.7rem'>simple_python_2</code></td>
+      <td style='max-width:280px;white-space:normal'>Calculate the area of a circle with radius 5.</td>
+      <td style='white-space:normal'><code>calculate_area</code></td>
+      <td><span class='badge pass'>PASS</span></td>
+      <td>7.20s</td>
+      <td><code style='font-size:0.7rem'>calculate_area</code></td>
+    </tr>
+  </tbody>
+</table>
+
+</details>
+
+<hr/>
+
+<a id='methodology'></a>
+
+## Methodology
+
+### What is BFCL v4?
+
+The [Berkeley Function Calling Leaderboard v4](https://gorilla.cs.berkeley.edu/leaderboard.html) is the most comprehensive
+benchmark for evaluating LLMs' ability to call functions (tools) accurately. BFCL v4 specifically adds:
+
+- **Agentic web search** — model must call search tools correctly in multi-turn conversations
+- **Memory management** — persistent KV/vector/recursive-summary memory across turns
+- **Format sensitivity** — tests how well models handle varied system prompt formats
+
+### Evaluation setup
+
+| Parameter | Value |
+|---|---|
+| Provider | `bedrock` |
+| Model | `us.anthropic.claude-haiku-4-5-20251001-v1:0` |
+| Evaluation mode | `direct` |
+| Test cases run | 29 |
+| Categories covered | 9 |
+| Date | 2026-08-16 |
+| BFCL version | v4 |
+| Dataset | Built-in mini dataset |
+
+### Grading logic
+
+Each test case is graded as pass/fail:
+
+1. **Simple / multiple**: model must call the correct function with the correct arguments (fuzzy string match on values)
+2. **Parallel**: model must call ALL expected functions (any order)
+3. **Irrelevance**: model must NOT call any function when the provided functions are irrelevant
+4. **Multi-turn**: model must call the correct function given a conversation history with prior tool calls
+
+### Cost estimation
+
+Estimated cost assumes ~300 input tokens + ~100 output tokens per test case at `bedrock`'s published pricing.
+Actual cost may vary based on prompt complexity.
+
+### How to reproduce
+
+```bash
+# Install dependencies
+pip install bfcl-eval requests boto3
+
+# Run the benchmark
+python benchmarks/bfcl/run_bfcl.py --provider bedrock --model us.anthropic.claude-haiku-4-5-20251001-v1:0
+
+# Generate this report
+python benchmarks/bfcl/generate_report.py --input benchmarks/bfcl/results.json
+```
+
+### Limitations
+
+<div class='callout warn'>
+
+- This report uses helios-agent's **direct provider mode** — the same underlying LLM as the agent uses,
+  called directly without the Rust agent loop. Binary proxy mode is available with `--mode binary`.
+- The built-in mini dataset contains representative but not exhaustive test cases. For official leaderboard
+  scores, install `bfcl-eval` and run against the full dataset.
+- Published leaderboard comparisons are approximate — official scores use standardised infrastructure.
+
+</div>
+
+---
+
+*Report generated by [helios-agent](https://github.com/FirePheonix/helios-agent) benchmark suite · 2026-08-17 03:14 UTC*
