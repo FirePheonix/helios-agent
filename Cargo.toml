@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members  = [
+    "crates/helios-core",
+    "crates/helios-config",
+    "crates/helios-provider",
+    "crates/helios-tools",
+    "crates/helios-mcp",
+    "crates/helios-memory",
+    "crates/helios-skills",
+    "crates/helios-cron",
+    "crates/helios-gateway",
+    "crates/helios-managed",
+    "crates/helios-cli",
+]
+
+[workspace.package]
+version     = "0.1.0"
+edition     = "2021"
+authors     = ["helios-agent contributors"]
+license     = "MIT"
+
+[workspace.dependencies]
+# async
+tokio        = { version = "1",    features = ["full"] }
+async-trait  = "0.1"
+futures      = "0.3"
+async-stream = "0.3"
+# http
+reqwest      = { version = "0.12", features = ["json", "stream"] }
+bytes        = "1"
+# serialization
+serde        = { version = "1",    features = ["derive"] }
+serde_json   = "1"
+toml         = "0.8"
+# storage
+rusqlite     = { version = "0.31", features = ["bundled"] }
+# errors
+thiserror    = "1"
+anyhow       = "1"
+# ids / time
+uuid         = { version = "1",    features = ["v4"] }
+chrono       = { version = "0.4",  features = ["serde"] }
+# crypto (deterministic call IDs)
+sha2         = "0.10"
+hex          = "0.4"
+# logging
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# AWS Bedrock
+aws-config             = { version = "=1.5.13" }
+aws-sdk-bedrockruntime = "=1.64.0"
+aws-smithy-types       = "=1.6.1"
+# paths / system
+dirs-next = "2.0"
+# internal crates
+helios-core    = { path = "crates/helios-core" }
+helios-config  = { path = "crates/helios-config" }
+helios-provider = { path = "crates/helios-provider" }
+helios-tools   = { path = "crates/helios-tools" }
+helios-mcp     = { path = "crates/helios-mcp" }
+helios-memory  = { path = "crates/helios-memory" }
+helios-skills  = { path = "crates/helios-skills" }
+helios-cron    = { path = "crates/helios-cron" }
+helios-gateway = { path = "crates/helios-gateway" }
+helios-managed = { path = "crates/helios-managed" }
