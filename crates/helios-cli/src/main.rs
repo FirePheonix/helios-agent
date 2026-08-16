@@ -538,10 +538,25 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // ── Interactive REPL ───────────────────────────────────────────────────
-    let mods = active_modules_str(&cfg.modules);
-    eprintln!("helios  model: {}  provider: {}  modules: {}",
-             agent.config.model, provider_name, mods);
-    eprintln!("Type your message. /exit to quit. /sessions to list.\n");
+    // Count active skills for the banner
+    let skill_count = if cfg.modules.skills {
+        let loader = helios_skills::SkillLoader::new(
+            if cfg.skills_dir.is_empty() { None } else { Some(&cfg.skills_dir) }
+        );
+        loader.load_active().await.len()
+    } else {
+        0
+    };
+
+    print_banner(
+        &agent.config.model,
+        &provider_name,
+        &session.id,
+        agent.tools.tool_count(),
+        skill_count,
+        &cfg.modules,
+    );
+    eprintln!("\x1b[2mType your message. /help for commands. /exit to quit.\x1b[0m\n");
 
     let mut rl = DefaultEditor::new()?;
     loop {
@@ -551,6 +566,20 @@ async fn main() -> anyhow::Result<()> {
                 if input.is_empty() { continue; }
                 match input.as_str() {
                     "/exit" | "/quit" => break,
+                    "/help" => {
+                        eprintln!("\x1b[1mCommands:\x1b[0m");
+                        eprintln!("  /exit /quit     exit helios");
+                        eprintln!("  /sessions       list 10 most recent sessions");
+                        eprintln!("  /install        re-run the module installer");
+                        eprintln!("  /help           show this message");
+                        eprintln!("\x1b[1mCLI flags:\x1b[0m");
+                        eprintln!("  -m <model>      choose model");
+                        eprintln!("  -p <provider>   choose provider");
+                        eprintln!("  --resume <id>   resume a past session");
+                        eprintln!("  --list          list recent sessions");
+                        eprintln!("  --yolo          skip guardrail confirmations");
+                        continue;
+                    }
                     "/sessions" => {
                         let sessions = store.list_sessions(10)?;
                         for s in sessions {
@@ -658,6 +687,116 @@ fn active_modules_str(m: &ModuleConfig) -> String {
     if m.cron    { parts.push("cron"); }
     if m.gateway { parts.push("gateway"); }
     if parts.is_empty() { "none".into() } else { parts.join("+") }
+}
+
+// ── Banner ──────────────────────────────────────────────────────────────────
+
+fn print_banner(
+    model:       &str,
+    provider:    &str,
+    session_id:  &str,
+    tool_count:  usize,
+    skill_count: usize,
+    modules:     &ModuleConfig,
+) {
+    // ANSI colour helpers
+    let b  = "\x1b[1m";           // bold
+    let d  = "\x1b[2m";           // dim
+    let r  = "\x1b[0m";           // reset
+    let cy = "\x1b[96m";          // cyan
+    let yw = "\x1b[93m";          // yellow
+    let gr = "\x1b[92m";          // green
+    let mg = "\x1b[95m";          // magenta
+    let bl = "\x1b[94m";          // blue
+
+    // ── ASCII logo (small, tight) ─────────────────────────────────────────
+    // Generated from "HELIOS" in a compact block font
+    let logo = format!(
+        "{cy}{b}\
+ ██╗  ██╗███████╗██╗     ██╗ ██████╗ ███████╗\n\
+ ██║  ██║██╔════╝██║     ██║██╔═══██╗██╔════╝\n\
+ ███████║█████╗  ██║     ██║██║   ██║███████╗\n\
+ ██╔══██║██╔══╝  ██║     ██║██║   ██║╚════██║\n\
+ ██║  ██║███████╗███████╗██║╚██████╔╝███████║\n\
+ ╚═╝  ╚═╝╚══════╝╚══════╝╚═╝ ╚═════╝ ╚══════╝{r}",
+    );
+
+    // ── Info panel (right of logo) ────────────────────────────────────────
+    let short_session = &session_id[..session_id.len().min(16)];
+
+    // Module flags as coloured dots
+    let dot = |on: bool, name: &str| -> String {
+        if on {
+            format!("{gr}*{r} {name}")
+        } else {
+            format!("{d}.  {name}{r}")
+        }
+    };
+
+    // Active tools panel
+    let mut tool_lines = vec![
+        format!("{b}Tools{r}  {yw}{tool_count}{r} registered"),
+    ];
+    if modules.memory  { tool_lines.push(format!("  {gr}+{r} memory (store/recall/search)")); }
+    if modules.skills  { tool_lines.push(format!("  {gr}+{r} skills ({skill_count} loaded)")); }
+    if modules.mcp     { tool_lines.push(format!("  {gr}+{r} mcp plugins")); }
+
+    eprintln!();
+    eprintln!("{}", logo);
+    eprintln!();
+
+    // ── Box ───────────────────────────────────────────────────────────────
+    let w = 72usize;
+    let top    = format!("{d}{}{r}", "-".repeat(w));
+    let bottom = format!("{d}{}{r}", "-".repeat(w));
+
+    // Helper: pad a line to width w inside the box
+    let row = |left: &str, right: &str| {
+        // strip ANSI for length calculation
+        let ansi_re = |s: &str| {
+            let mut out = String::new();
+            let mut in_esc = false;
+            for c in s.chars() {
+                if c == '\x1b' { in_esc = true; continue; }
+                if in_esc { if c == 'm' { in_esc = false; } continue; }
+                out.push(c);
+            }
+            out
+        };
+        let l_vis = ansi_re(left).len();
+        let r_vis = ansi_re(right).len();
+        let gap = w.saturating_sub(l_vis + r_vis + 4);
+        format!("  {left}{}{right}  ", " ".repeat(gap))
+    };
+
+    eprintln!("{top}");
+    eprintln!("{}", row(
+        &format!("{b}{cy}model{r}   {bl}{model}{r}"),
+        &format!("{d}session {short_session}...{r}"),
+    ));
+    eprintln!("{}", row(
+        &format!("{b}{cy}provider{r} {yw}{provider}{r}"),
+        &format!("{d}~/.helios/state.db{r}"),
+    ));
+    eprintln!("{d}{}{r}", "-".repeat(w));
+
+    // Module status row
+    let mods = format!(
+        "  {}   {}   {}   {}   {}   {}",
+        dot(modules.tools,   "tools  "),
+        dot(modules.memory,  "memory "),
+        dot(modules.skills,  "skills "),
+        dot(modules.mcp,     "mcp    "),
+        dot(modules.cron,    "cron   "),
+        dot(modules.gateway, "gateway"),
+    );
+    eprintln!("{mods}");
+    eprintln!("{d}{}{r}", "-".repeat(w));
+
+    // Tools + skills summary
+    eprintln!("  {b}{yw}{tool_count}{r} tools registered{d}  |  {r}{b}{mg}{skill_count}{r} skills loaded{d}  |  {r}{d}/help for commands{r}");
+    eprintln!("{bottom}");
+    eprintln!();
 }
 
 // ── skill_write tool wrapper ────────────────────────────────────────────────
