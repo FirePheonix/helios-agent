@@ -225,12 +225,51 @@ impl Provider for BedrockProvider {
             let mut tool_index: usize = 0;
             let mut input_tokens:  u64 = 0;
             let mut output_tokens: u64 = 0;
+            // Bedrock sends Metadata (with usage) AFTER MessageStop.
+            // Buffer the finish_reason here and emit Done only after we have usage.
+            let mut pending_finish_reason: Option<String> = None;
 
             loop {
                 let result = event_recv.recv().await;
                 let event = match result {
-                    Err(e) => { yield Err(anyhow::anyhow!("stream error: {e}")); return; }
-                    Ok(None) => break,
+                    // GoAway / connection close after MessageStop is expected — treat as end of stream.
+                    Err(e) => {
+                        let msg = e.to_string().to_lowercase();
+                        if msg.contains("goaway") || msg.contains("no_error") || msg.contains("connection reset") {
+                            // Graceful server-side close — flush pending Done if we have one
+                            if let Some(reason) = pending_finish_reason.take() {
+                                yield Ok(StreamEvent::Done {
+                                    finish_reason: reason,
+                                    usage: Some(TokenUsage {
+                                        prompt_tokens:      input_tokens,
+                                        completion_tokens:  output_tokens,
+                                        total_tokens:       input_tokens + output_tokens,
+                                        cache_read_tokens:  0,
+                                        cache_write_tokens: 0,
+                                    }),
+                                });
+                            }
+                            break;
+                        }
+                        yield Err(anyhow::anyhow!("stream error: {e}"));
+                        return;
+                    }
+                    Ok(None) => {
+                        // Clean stream end — emit pending Done
+                        if let Some(reason) = pending_finish_reason.take() {
+                            yield Ok(StreamEvent::Done {
+                                finish_reason: reason,
+                                usage: Some(TokenUsage {
+                                    prompt_tokens:      input_tokens,
+                                    completion_tokens:  output_tokens,
+                                    total_tokens:       input_tokens + output_tokens,
+                                    cache_read_tokens:  0,
+                                    cache_write_tokens: 0,
+                                }),
+                            });
+                        }
+                        break;
+                    }
                     Ok(Some(e)) => e,
                 };
 
@@ -272,6 +311,20 @@ impl Provider for BedrockProvider {
                         input_tokens  = usage.input_tokens as u64;
                         output_tokens = usage.output_tokens as u64;
                     }
+                    // If MessageStop already arrived (pending_finish_reason is set),
+                    // emit the Done event now that we have the token counts.
+                    if let Some(reason) = pending_finish_reason.take() {
+                        yield Ok(StreamEvent::Done {
+                            finish_reason: reason,
+                            usage: Some(TokenUsage {
+                                prompt_tokens:      input_tokens,
+                                completion_tokens:  output_tokens,
+                                total_tokens:       input_tokens + output_tokens,
+                                cache_read_tokens:  0,
+                                cache_write_tokens: 0,
+                            }),
+                        });
+                    }
                 }
                 MessageStop(ms) => {
                     let reason = match ms.stop_reason {
@@ -280,16 +333,11 @@ impl Provider for BedrockProvider {
                         aws_sdk_bedrockruntime::types::StopReason::MaxTokens      => "length",
                         _ => "stop",
                     };
-                    yield Ok(StreamEvent::Done {
-                        finish_reason: reason.to_owned(),
-                        usage: Some(TokenUsage {
-                            prompt_tokens:     input_tokens,
-                            completion_tokens: output_tokens,
-                            total_tokens:      input_tokens + output_tokens,
-                            cache_read_tokens:  0,
-                            cache_write_tokens: 0,
-                        }),
-                    });
+                    // Don't emit Done yet — wait for the Metadata event that
+                    // carries the token usage (it arrives after MessageStop in
+                    // the Bedrock Converse stream). Store the reason and emit
+                    // Done once Metadata (or stream end) is received.
+                    pending_finish_reason = Some(reason.to_owned());
                 }
                 _ => {}
             }

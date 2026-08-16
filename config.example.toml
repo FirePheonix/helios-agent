@@ -2,7 +2,7 @@
 # Run `helios install` to generate this file interactively.
 
 # ── Provider ──────────────────────────────────────────────────────────────
-# provider = "anthropic"     # anthropic | openai | ollama | openrouter | bedrock
+# provider = "anthropic"     # anthropic | openai | ollama | openrouter | bedrock | gemini | groq
 # model    = "claude-opus-4-5"
 # api_key  = ""              # or set ANTHROPIC_API_KEY / OPENAI_API_KEY env var
 # base_url = ""              # override endpoint (e.g. http://localhost:11434 for Ollama)
@@ -14,12 +14,12 @@ max_tokens     = 8192
 # ── Optional modules ────────────────────────────────────────────────────────
 # Toggle with `helios install` or edit here directly.
 [modules]
-tools   = true    # built-in terminal / read_file / write_file / web_fetch
+tools   = true    # built-in terminal / read_file / write_file / web_fetch / delegate_task
 memory  = false   # persistent memory (see [memory] section below)
 skills  = false   # SKILL.md self-improvement loop
 mcp     = false   # MCP / subprocess plugin tools from ~/.helios/tools/
-cron    = false   # scheduled task runner (stub -- coming soon)
-gateway = false   # platform adapters: Telegram, Discord, Slack (stub -- coming soon)
+cron    = false   # scheduled task runner (helios cron add ...)
+gateway = false   # platform adapters: Telegram (helios gateway telegram)
 
 # ── Memory config ─────────────────────────────────────────────────────────
 # Only used when modules.memory = true.
@@ -38,3 +38,30 @@ path = ""
 # Directory for auto-discovered subprocess tool plugins.
 # Defaults to ~/.helios/tools/ when empty.
 # plugin_dir = ""
+
+# ── Context compression ────────────────────────────────────────────────────
+# Fires automatically when the session approaches threshold_pct of the context window.
+[compression]
+enabled       = true
+threshold_pct = 0.8       # fire when >80% of context window is used
+anchor_first  = 3         # always keep the first N messages (establish context)
+anchor_last   = 6         # always keep the last N messages (recent context)
+context_window = 200000   # model context window size in tokens
+model         = ""        # model to use for summarization (empty = same as main model)
+
+# ── Retry / recovery ───────────────────────────────────────────────────────
+[retry]
+max_retries       = 3     # max retries on rate-limit / server errors
+retry_base_ms     = 1000  # base backoff in milliseconds (doubles each retry)
+max_nudge_retries = 2     # retries on empty-response / dropped tool calls
+fallback_model    = ""    # model to switch to after max_retries (empty = no fallback)
+
+# ── Guardrails ─────────────────────────────────────────────────────────────
+[guardrails]
+# policy options:
+#   auto           — allow all (no prompts)
+#   ask_on_dangerous — prompt before dangerous shell commands (default)
+#   ask_always     — prompt before every tool call
+#   deny_all       — block all tool calls
+policy = "ask_on_dangerous"
+

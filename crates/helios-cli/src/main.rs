@@ -8,6 +8,10 @@
 //!   helios -p anthropic             # choose provider
 //!   helios --resume <session-id>    # resume a session
 //!   helios --list                   # list recent sessions
+//!   helios gateway telegram         # run the Telegram gateway
+//!   helios cron add "0 8 * * *" "Summarise tasks"   # add a cron job
+//!   helios cron list                # list cron jobs
+//!   helios cron remove <id>         # remove a cron job
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -29,6 +33,7 @@ use helios_tools::{
     GuardrailChecker, GuardrailDecision,
 };
 use helios_mcp::discover_subprocess_tools;
+use helios_managed::{DelegateTaskTool, IterationBudget};
 
 // ── Args ───────────────────────────────────────────────────────────────────
 
@@ -40,12 +45,19 @@ struct Args {
     list:     bool,
     install:  bool,
     yolo:     bool,
+    /// `Some("telegram")` when `helios gateway telegram` is invoked
+    gateway:  Option<String>,
+    /// `Some(["add", "0 8 * * *", "prompt"])` / `Some(["list"])` / etc.
+    cron:     Option<Vec<String>>,
 }
 
 fn parse_args() -> Args {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let mut a = Args { model: None, provider: None, resume: None,
-                       oneshot: None, list: false, install: false, yolo: false };
+    let mut a = Args {
+        model: None, provider: None, resume: None,
+        oneshot: None, list: false, install: false, yolo: false,
+        gateway: None, cron: None,
+    };
     let mut i = 0;
     while i < raw.len() {
         match raw[i].as_str() {
@@ -55,6 +67,16 @@ fn parse_args() -> Args {
             "--list" | "-l"     => a.list    = true,
             "install"           => a.install = true,
             "--yolo"            => a.yolo    = true,
+            "gateway" => {
+                // helios gateway <platform>
+                a.gateway = raw.get(i + 1).cloned();
+                break; // consume the rest as gateway args
+            }
+            "cron" => {
+                // helios cron <subcommand> [args...]
+                a.cron = Some(raw[i + 1..].to_vec());
+                break;
+            }
             s if !s.starts_with('-') => {
                 a.oneshot = Some(raw[i..].join(" "));
                 break;
@@ -136,8 +158,8 @@ async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
         ("memory",  "Persistent memory    (remember facts, preferences across sessions)", &mut modules.memory),
         ("skills",  "Skills & self-improve(SKILL.md loop — agent learns from every task)", &mut modules.skills),
         ("mcp",     "MCP plugin tools     (auto-discover subprocess tools in ~/.helios/tools/)", &mut modules.mcp),
-        ("cron",    "Cron scheduler       (run prompts on a schedule — stub, coming soon)", &mut modules.cron),
-        ("gateway", "Platform gateway     (Telegram, Discord, Slack — stub, coming soon)", &mut modules.gateway),
+        ("cron",    "Cron scheduler       (run prompts on a schedule — helios cron add ...)", &mut modules.cron),
+        ("gateway", "Platform gateway     (Telegram bot — helios gateway telegram)", &mut modules.gateway),
     ];
 
     let mut rl = DefaultEditor::new()?;
@@ -185,9 +207,11 @@ async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
 
     println!("\n\x1b[1;32m Configuration saved to {}/config.toml\x1b[0m",
              helios_home().display());
-    if cfg.modules.cron || cfg.modules.gateway {
-        println!("\x1b[33m Note: cron and gateway are stubs -- they save the flag but\x1b[0m");
-        println!("\x1b[33m       no runtime code activates yet. Coming in a future release.\x1b[0m");
+    if cfg.modules.cron {
+        println!("\x1b[36m Note: use 'helios cron add <schedule> <prompt>' to schedule tasks.\x1b[0m");
+    }
+    if cfg.modules.gateway {
+        println!("\x1b[36m Note: set TELEGRAM_BOT_TOKEN and run 'helios gateway telegram'.\x1b[0m");
     }
     println!();
 
@@ -321,6 +345,14 @@ async fn main() -> anyhow::Result<()> {
     // ── helios install ────────────────────────────────────────────────────
     if args.install {
         return run_install(&mut cfg).await;
+    }
+
+    // ── helios cron <subcommand> ──────────────────────────────────────────
+    if let Some(ref cron_args) = args.cron {
+        let db_path = helios_home().join("state.db");
+        std::fs::create_dir_all(db_path.parent().unwrap())?;
+        let store = Arc::new(SessionStore::open(&db_path)?);
+        return run_cron_command(cron_args, &store);
     }
 
     // ── Provider ──────────────────────────────────────────────────────────
@@ -458,6 +490,61 @@ async fn main() -> anyhow::Result<()> {
         compression:    compression_cfg.clone(),
         recovery:       recovery_cfg,
     };
+
+    // delegate_task: lets the agent spawn a focused child agent.
+    // Registered here (after loop_cfg) so the child inherits the same config.
+    if cfg.modules.tools {
+        let budget = IterationBudget::new(cfg.max_iterations);
+        tools.register_boxed(Box::new(DelegateTaskTool {
+            provider: provider.clone(),
+            store:    store.clone(),
+            config:   loop_cfg.clone(),
+            budget,
+        }));
+    }
+
+    // ── Cron scheduler (background tokio task) ─────────────────────────────
+    if cfg.modules.cron {
+        let cron_system_prompt = build_system_prompt(&cfg, None, None).await;
+        let cron_scheduler = helios_cron::CronScheduler {
+            store:         store.clone(),
+            provider:      provider.clone(),
+            tools:         tools.clone_router(),
+            config:        loop_cfg.clone(),
+            system_prompt: cron_system_prompt,
+        };
+        tokio::spawn(async move {
+            cron_scheduler.run().await;
+        });
+        info!("cron scheduler started");
+    }
+
+    // ── Telegram gateway ───────────────────────────────────────────────────
+    if let Some(ref platform) = args.gateway {
+        match platform.as_str() {
+            "telegram" => {
+                let token = std::env::var("TELEGRAM_BOT_TOKEN")
+                    .context("TELEGRAM_BOT_TOKEN env var not set")?;
+                let gw_system_prompt = build_system_prompt(&cfg, None, None).await;
+                let adapter = helios_gateway::TelegramAdapter {
+                    token,
+                    store:         store.clone(),
+                    provider:      provider.clone(),
+                    tools:         tools.clone_router(),
+                    config:        loop_cfg.clone(),
+                    system_prompt: gw_system_prompt,
+                };
+                use helios_gateway::Platform;
+                eprintln!("\x1b[36m[helios] Starting Telegram gateway...\x1b[0m");
+                return adapter.run().await;
+            }
+            other => {
+                eprintln!("\x1b[31m[helios] Unknown gateway platform: {other}\x1b[0m");
+                eprintln!("  Supported: telegram");
+                return Ok(());
+            }
+        }
+    }
 
     // Build the summarizing compressor (uses same provider, potentially cheaper model)
     let compressor_model = if compression_cfg.model.is_empty() {
@@ -1213,4 +1300,74 @@ impl helios_core::Tool for SkillWriteToolWrapper {
     async fn run(&self, args: serde_json::Value) -> anyhow::Result<String> {
         helios_skills::SkillWriteTool::run(&args).await
     }
+}
+
+// ── Cron subcommand handler ─────────────────────────────────────────────────
+
+/// Handle `helios cron <subcommand> [args...]`.
+fn run_cron_command(args: &[String], store: &helios_core::SessionStore) -> anyhow::Result<()> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
+    match sub {
+        "add" => {
+            // helios cron add "<schedule>" "<prompt>" [model]
+            if args.len() < 3 {
+                println!("Usage: helios cron add \"<schedule>\" \"<prompt>\" [model]");
+                println!("  Example: helios cron add \"0 8 * * *\" \"Summarise my tasks\"");
+                return Ok(());
+            }
+            let schedule = &args[1];
+            let prompt   = &args[2];
+            let model    = args.get(3).cloned().unwrap_or_default();
+            let id       = uuid::Uuid::new_v4().to_string();
+
+            // Validate schedule + compute first next_run
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64();
+            let next_run = helios_cron::next_run_after(schedule, now)
+                .ok_or_else(|| anyhow::anyhow!("Invalid cron schedule: {schedule}"))?;
+
+            store.cron_add(&id, schedule, prompt, &model, next_run)?;
+            println!("Cron job added: {id}");
+            println!("  Schedule: {schedule}");
+            println!("  Prompt:   {prompt}");
+        }
+        "list" | "ls" => {
+            let jobs = store.cron_list()?;
+            if jobs.is_empty() {
+                println!("No cron jobs. Add one with: helios cron add \"<schedule>\" \"<prompt>\"");
+            } else {
+                println!("{:<38}  {:<14}  {}", "ID", "Schedule", "Prompt");
+                println!("{}", "-".repeat(80));
+                for j in &jobs {
+                    let prompt_short = if j.prompt.len() > 35 {
+                        format!("{}...", &j.prompt[..35])
+                    } else {
+                        j.prompt.clone()
+                    };
+                    let enabled = if j.enabled { "" } else { " [disabled]" };
+                    println!("{:<38}  {:<14}  {}{enabled}",
+                        &j.id[..j.id.len().min(36)], j.schedule, prompt_short);
+                }
+            }
+        }
+        "remove" | "rm" | "delete" => {
+            let id = args.get(1)
+                .ok_or_else(|| anyhow::anyhow!("Usage: helios cron remove <id>"))?;
+            store.cron_remove(id)?;
+            println!("Cron job removed: {id}");
+        }
+        "help" | _ => {
+            println!("helios cron — scheduled task runner\n");
+            println!("  helios cron add \"<schedule>\" \"<prompt>\" [model]");
+            println!("  helios cron list");
+            println!("  helios cron remove <id>\n");
+            println!("  Schedule format: minute hour day month weekday (5-field cron)");
+            println!("  Examples:");
+            println!("    helios cron add \"0 8 * * *\"  \"Summarise my tasks for today\"");
+            println!("    helios cron add \"*/30 * * * *\" \"Check service health\"");
+        }
+    }
+    Ok(())
 }

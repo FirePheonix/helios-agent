@@ -15,6 +15,9 @@ helios-tools   = { workspace = true }
 helios-mcp     = { workspace = true }
 helios-memory  = { workspace = true }
 helios-skills  = { workspace = true }
+helios-cron    = { workspace = true }
+helios-gateway = { workspace = true }
+helios-managed = { workspace = true }
 tokio          = { workspace = true }
 async-trait    = { workspace = true }
 serde          = { workspace = true }
@@ -25,3 +28,4 @@ tracing-subscriber = { workspace = true }
 chrono         = { workspace = true }
 dirs-next      = { workspace = true }
 rustyline       = { workspace = true }
+uuid           = { workspace = true }

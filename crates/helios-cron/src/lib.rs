@@ -140,8 +140,8 @@ impl CronScheduler {
         config.model = model.clone();
         config.max_iterations = 10; // cron jobs get a modest budget
 
-        // Cron jobs get a fresh empty tool router by default
-        let tools = ToolRouter::new();
+        // Clone the scheduler's tool router so cron jobs have access to the same tools
+        let tools = self.tools.clone_router();
 
         let mut agent = Agent::new(
             self.provider.clone(),

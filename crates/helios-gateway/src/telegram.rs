@@ -278,9 +278,10 @@ impl Platform for TelegramAdapter {
 
                 let mut agent = Agent::new(
                     self.provider.clone(),
-                    // Tool router is not Clone, so we create a minimal one here.
-                    // In production this would be shared via Arc<Mutex>.
-                    ToolRouter::new(),
+                    // Clone the shared tool router so every message handler gets
+                    // the full set of registered tools (Arc<dyn Tool> are shared,
+                    // only the availability cache is per-instance).
+                    self.tools.clone_router(),
                     self.store.clone(),
                     self.config.clone(),
                 );

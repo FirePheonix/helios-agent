@@ -173,6 +173,19 @@ impl ToolRouter {
     }
 
     pub fn tool_count(&self) -> usize { self.tools.len() }
+
+    /// Create a new `ToolRouter` that shares the same `Arc<dyn Tool>` instances.
+    ///
+    /// Used by the Telegram gateway and cron scheduler so they can dispatch the
+    /// same tools as the main REPL without requiring `ToolRouter: Clone`.
+    pub fn clone_router(&self) -> Self {
+        Self {
+            tools:       self.tools.clone(),
+            avail_cache: RwLock::new(HashMap::new()),
+            avail_ttl:   self.avail_ttl,
+            avail_grace: self.avail_grace,
+        }
+    }
 }
 
 impl Default for ToolRouter {

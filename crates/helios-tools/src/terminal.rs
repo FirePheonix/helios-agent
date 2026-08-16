@@ -1,4 +1,4 @@
-//! Terminal tool � execute shell commands via the OS shell.
+﻿//! Terminal tool -- execute shell commands via the OS shell.
 
 use std::process::Stdio;
 use async_trait::async_trait;
