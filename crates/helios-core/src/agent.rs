@@ -6,6 +6,15 @@
 //! - What frontend is consuming events
 //!
 //! It only knows: call provider → collect stream → execute tool calls → loop.
+//!
+//! # What changed in this version
+//!
+//! - `LoopConfig` carries `CompressionConfig` and `RecoveryConfig`.
+//! - `Agent` accepts an optional `Compressor` — if set, compression is checked
+//!   before every API call and fires automatically when over threshold.
+//! - `Agent::run()` applies message sanitization before every API call.
+//! - Rate-limit and provider errors trigger exponential-backoff retry.
+//! - Empty responses and dropped tool calls inject nudge messages and retry.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +23,15 @@ use futures::StreamExt;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+use crate::compress::{CompressionConfig, Compressor, maybe_compress};
 use crate::provider::Provider;
+use crate::recover::{
+    RecoveryConfig, classify_error, sleep_backoff, should_retry,
+    is_empty_response, is_dropped_tool_call,
+    EMPTY_RESPONSE_NUDGE, DROPPED_TOOLCALL_NUDGE, CONTINUATION_NUDGE,
+    FailoverReason,
+};
+use crate::sanitize::sanitize_messages;
 use crate::store::SessionStore;
 use crate::tools::ToolRouter;
 use crate::types::{
@@ -33,6 +50,10 @@ pub struct LoopConfig {
     pub max_tokens:     u32,
     /// Model temperature (None = provider default)
     pub temperature:    Option<f32>,
+    /// Context compression settings
+    pub compression:    CompressionConfig,
+    /// Error recovery settings
+    pub recovery:       RecoveryConfig,
 }
 
 impl Default for LoopConfig {
@@ -42,6 +63,8 @@ impl Default for LoopConfig {
             max_iterations: 50,
             max_tokens:     8192,
             temperature:    None,
+            compression:    CompressionConfig::default(),
+            recovery:       RecoveryConfig::default(),
         }
     }
 }
@@ -73,12 +96,14 @@ impl Session {
 /// The agent. Owns a provider, a tool router, a session store, and a config.
 /// Call `run()` for each user turn.
 pub struct Agent {
-    pub provider:  Arc<dyn Provider>,
-    pub tools:     ToolRouter,
-    pub store:     Arc<SessionStore>,
-    pub config:    LoopConfig,
+    pub provider:    Arc<dyn Provider>,
+    pub tools:       ToolRouter,
+    pub store:       Arc<SessionStore>,
+    pub config:      LoopConfig,
+    /// Optional context compressor — fires automatically when over threshold.
+    pub compressor:  Option<Arc<dyn Compressor>>,
     /// Set to true from another thread to interrupt the current turn cleanly.
-    pub interrupt: Arc<AtomicBool>,
+    pub interrupt:   Arc<AtomicBool>,
 }
 
 impl Agent {
@@ -93,8 +118,16 @@ impl Agent {
             tools,
             store,
             config,
-            interrupt: Arc::new(AtomicBool::new(false)),
+            compressor:  None,
+            interrupt:   Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Attach a compressor. Called by helios-cli during startup when
+    /// compression is enabled in config.
+    pub fn with_compressor(mut self, c: Arc<dyn Compressor>) -> Self {
+        self.compressor = Some(c);
+        self
     }
 
     /// Run a single user turn inside a session.
@@ -122,8 +155,10 @@ impl Agent {
 
         session.messages.push(Message::user(user_input));
 
-        let mut iterations = 0usize;
-        let mut final_text = String::new();
+        let mut iterations      = 0usize;
+        let mut final_text      = String::new();
+        let mut nudge_count     = 0usize;   // empty/dropped-tool nudges this turn
+        let mut provider_errors = 0usize;   // consecutive provider errors
 
         loop {
             if self.interrupt.load(Ordering::Relaxed) {
@@ -137,11 +172,26 @@ impl Agent {
             iterations += 1;
             debug!("iteration {}", iterations);
 
-            // Build the wire message list (deep clone, never mutate stored)
+            // ── Context compression ───────────────────────────────────────
+            if let Some(ref compressor) = self.compressor {
+                maybe_compress(
+                    compressor.as_ref(),
+                    &self.config.compression,
+                    &self.store,
+                    &session.id,
+                    &session.system_prompt,
+                    &mut session.messages,
+                ).await;
+            }
+
+            // ── Sanitize messages before building wire form ───────────────
+            sanitize_messages(&mut session.messages);
+
+            // ── Build the wire message list ───────────────────────────────
             let wire_messages = self.build_wire_messages(session);
 
-            // Get tool schemas (availability TTL-cached)
-            let tool_schemas = self.tools.api_schemas().await;
+            // ── Get tool schemas (TTL-cached availability) ────────────────
+            let tool_schemas  = self.tools.api_schemas().await;
             let tools_for_req = if tool_schemas.is_empty() && !self.provider.send_empty_tools_array() {
                 vec![]
             } else {
@@ -157,19 +207,90 @@ impl Agent {
                 stream:      true,
             };
 
-            // Call the provider
-            let stream = match self.provider.stream(req).await {
-                Ok(s) => s,
+            // ── Call the provider (with retry on rate-limit / 5xx) ────────
+            let stream = loop {
+                match self.provider.stream(req.clone()).await {
+                    Ok(s) => {
+                        provider_errors = 0;
+                        break s;
+                    }
+                    Err(e) => {
+                        let reason = classify_error(&e);
+
+                        // Context exceeded → fire compression if available, else fail
+                        if reason == FailoverReason::ContextExceeded {
+                            if let Some(ref compressor) = self.compressor {
+                                warn!("context exceeded — forcing compression");
+                                maybe_compress(
+                                    compressor.as_ref(),
+                                    &self.config.compression,
+                                    &self.store,
+                                    &session.id,
+                                    &session.system_prompt,
+                                    &mut session.messages,
+                                ).await;
+                                // retry the loop iteration (don't increment provider_errors)
+                                continue;
+                            }
+                        }
+
+                        provider_errors += 1;
+                        if should_retry(&reason, provider_errors, &self.config.recovery) {
+                            sleep_backoff(&reason, provider_errors, &self.config.recovery).await;
+                            continue;
+                        }
+
+                        // Try fallback model once
+                        if !self.config.recovery.fallback_model.is_empty()
+                            && provider_errors == 1
+                        {
+                            warn!("provider error — trying fallback model: {}",
+                                  self.config.recovery.fallback_model);
+                            on_event(AgentEvent::Error {
+                                message: format!(
+                                    "provider error, retrying with fallback model: {}",
+                                    self.config.recovery.fallback_model
+                                ),
+                            });
+                            // Retry the current iteration with the fallback model
+                            // (LoopConfig.model is not mutated — we pass it inline)
+                            let fallback_req = ChatRequest {
+                                model: self.config.recovery.fallback_model.clone(),
+                                ..req.clone()
+                            };
+                            match self.provider.stream(fallback_req).await {
+                                Ok(s) => break s,
+                                Err(e2) => {
+                                    on_event(AgentEvent::Error { message: e2.to_string() });
+                                    return Err(e2);
+                                }
+                            }
+                        }
+
+                        on_event(AgentEvent::Error { message: e.to_string() });
+                        return Err(e);
+                    }
+                }
+            };
+
+            // ── Collect the stream ────────────────────────────────────────
+            let turn = match collect_stream(stream, on_event).await {
+                Ok(t) => t,
                 Err(e) => {
+                    // Stream interrupted — inject continuation nudge and retry
+                    warn!("stream interrupted: {e}");
+                    if nudge_count < self.config.recovery.max_nudge_retries {
+                        nudge_count += 1;
+                        session.messages.push(Message::user(CONTINUATION_NUDGE));
+                        iterations -= 1; // don't count this as an iteration
+                        continue;
+                    }
                     on_event(AgentEvent::Error { message: e.to_string() });
                     return Err(e);
                 }
             };
 
-            // Collect the stream
-            let turn = collect_stream(stream, on_event).await?;
-
-            // Update token counts
+            // ── Update token counts ───────────────────────────────────────
             if let Some(ref usage) = turn.usage {
                 session.input_tokens  += usage.prompt_tokens;
                 session.output_tokens += usage.completion_tokens;
@@ -180,7 +301,32 @@ impl Agent {
                 usage: turn.usage.clone(),
             });
 
-            // ── Text-only response: we are done ───────────────────────────
+            // ── Empty response nudge ──────────────────────────────────────
+            if is_empty_response(&turn.text, turn.tool_calls.len(), &turn.finish_reason) {
+                if nudge_count < self.config.recovery.max_nudge_retries {
+                    warn!("empty response — nudging model (attempt {})", nudge_count + 1);
+                    nudge_count += 1;
+                    session.messages.push(Message::user(EMPTY_RESPONSE_NUDGE));
+                    iterations -= 1;
+                    continue;
+                }
+                // Exhausted nudges — surface as done with empty text
+                on_event(AgentEvent::Done { text: String::new() });
+                break;
+            }
+
+            // ── Dropped tool call nudge ───────────────────────────────────
+            if is_dropped_tool_call(&turn.text, turn.tool_calls.len(), &turn.finish_reason) {
+                if nudge_count < self.config.recovery.max_nudge_retries {
+                    warn!("dropped tool call — nudging model");
+                    nudge_count += 1;
+                    session.messages.push(Message::user(DROPPED_TOOLCALL_NUDGE));
+                    iterations -= 1;
+                    continue;
+                }
+            }
+
+            // ── Text-only response: done ──────────────────────────────────
             if turn.tool_calls.is_empty() {
                 session.messages.push(Message::assistant(&turn.text, None));
                 final_text = turn.text.clone();
@@ -191,8 +337,8 @@ impl Agent {
             // ── Tool calls: execute and continue ─────────────────────────
             //
             // IMPORTANT: append the assistant message BEFORE tool results.
-            // The role-alternation invariant is:
-            //   assistant(tool_calls) → tool → tool → assistant(tool_calls) → …
+            // The role-alternation invariant:
+            //   assistant(tool_calls) → tool → tool → assistant → ...
             // Violating this causes a 400 from most providers.
             let tool_calls = finalize_tool_calls(turn.tool_calls)?;
             session.messages.push(
@@ -205,14 +351,14 @@ impl Agent {
                     args: call.function.arguments.clone(),
                 });
 
-                let args = call.function.parse_args();
+                let args   = call.function.parse_args();
                 let result = self.tools.dispatch(&call.function.name, args).await
                     .unwrap_or_else(|e| {
                         serde_json::json!({"error": e.to_string()}).to_string()
                     });
 
                 on_event(AgentEvent::ToolDone {
-                    name: call.function.name.clone(),
+                    name:       call.function.name.clone(),
                     result_len: result.len(),
                 });
 
@@ -223,14 +369,10 @@ impl Agent {
             // → back to top of loop
         }
 
-        // Persist to DB
+        // ── Persist to DB ─────────────────────────────────────────────────
         self.store.flush_messages(&session.id, &session.messages)?;
         if let Some(usage) = self.last_usage(session) {
-            self.store.update_session_activity(
-                &session.id,
-                usage.0,
-                usage.1,
-            )?;
+            self.store.update_session_activity(&session.id, usage.0, usage.1)?;
         }
 
         info!("turn complete: {} iterations, {} msgs in history",
@@ -242,7 +384,7 @@ impl Agent {
     /// Build the wire-form messages array.
     /// - Prepends system message
     /// - Deep-clones each message via to_wire()
-    /// - Canonicalizes tool call arguments (sort_keys) for cache stability
+    /// - Canonicalizes tool call arguments (sort_keys) for Anthropic cache stability
     fn build_wire_messages(&self, session: &Session) -> Vec<serde_json::Value> {
         let mut wire = vec![
             serde_json::json!({
@@ -290,8 +432,7 @@ async fn collect_stream(
     mut stream: std::pin::Pin<Box<dyn futures::Stream<Item = anyhow::Result<StreamEvent>> + Send>>,
     on_event: &mut impl FnMut(AgentEvent),
 ) -> anyhow::Result<TurnResult> {
-    let mut result = TurnResult::default();
-    // Partial tool call accumulators indexed by tool_call index
+    let mut result  = TurnResult::default();
     let mut partial: Vec<PartialToolCall> = Vec::new();
 
     while let Some(event) = stream.next().await {
@@ -306,7 +447,6 @@ async fn collect_stream(
                 // NOT added to result.text — thinking is display-only
             }
             StreamEvent::ToolCallStart { index, id, name } => {
-                // Grow partial list if needed
                 while partial.len() <= index {
                     partial.push(PartialToolCall::default());
                 }
@@ -320,12 +460,11 @@ async fn collect_stream(
             }
             StreamEvent::Done { finish_reason, usage } => {
                 result.finish_reason = finish_reason;
-                result.usage = usage;
+                result.usage         = usage;
             }
         }
     }
 
-    // Convert partial tool calls to final ToolCall structs
     result.tool_calls = partial
         .into_iter()
         .enumerate()
@@ -344,22 +483,20 @@ async fn collect_stream(
 }
 
 /// Validate and finalize tool calls from a turn.
-/// Ensures argument JSON is valid; fills in missing IDs.
 fn finalize_tool_calls(tool_calls: Vec<ToolCall>) -> anyhow::Result<Vec<ToolCall>> {
+    use crate::sanitize::repair_tool_arguments;
     tool_calls
         .into_iter()
         .enumerate()
         .map(|(i, mut tc)| {
-            // Validate arguments are real JSON
-            if !tc.function.arguments.is_empty() {
-                let _: serde_json::Value = serde_json::from_str(&tc.function.arguments)
-                    .map_err(|e| anyhow::anyhow!(
-                        "tool '{}' returned invalid JSON args: {e}", tc.function.name
-                    ))?;
-            } else {
+            // Repair arguments using sanitizer (handles empty + malformed)
+            tc.function.arguments = repair_tool_arguments(
+                &tc.function.arguments,
+                &tc.function.name,
+            );
+            if tc.function.arguments.is_empty() {
                 tc.function.arguments = "{}".into();
             }
-            // Ensure ID is set
             if tc.id.is_empty() {
                 tc.id = format!("call_{i}");
             }
@@ -368,7 +505,7 @@ fn finalize_tool_calls(tool_calls: Vec<ToolCall>) -> anyhow::Result<Vec<ToolCall
         .collect()
 }
 
-// ── Partial tool call (during streaming) ────────────────────────────────────
+// ── Partial tool call ───────────────────────────────────────────────────────
 
 #[derive(Default)]
 struct PartialToolCall {

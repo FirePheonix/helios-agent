@@ -17,7 +17,10 @@ use anyhow::Context;
 use rustyline::DefaultEditor;
 use tracing::{info, warn};
 
-use helios_core::{Agent, AgentEvent, LoopConfig, Session, SessionStore, ToolRouter};
+use helios_core::{
+    Agent, AgentEvent, LoopConfig, Session, SessionStore, ToolRouter,
+    CompressionConfig, RecoveryConfig, SummarizingCompressor,
+};
 use helios_config::{Config, ModuleConfig, helios_home};
 use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, openai::OpenAIConfig};
 use helios_tools::{TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool};
@@ -379,13 +382,46 @@ async fn main() -> anyhow::Result<()> {
     // ── Agent ─────────────────────────────────────────────────────────────
     let system_prompt = build_system_prompt(&cfg, memory_block, skills_block).await;
 
+    // Build compression config from helios-config
+    let compression_cfg = CompressionConfig {
+        enabled:        cfg.compression.enabled,
+        threshold_pct:  cfg.compression.threshold_pct,
+        anchor_first:   cfg.compression.anchor_first,
+        anchor_last:    cfg.compression.anchor_last,
+        context_window: cfg.compression.context_window,
+        model:          cfg.compression.model.clone(),
+    };
+
+    // Build recovery config from helios-config
+    let recovery_cfg = RecoveryConfig {
+        max_retries:       cfg.retry.max_retries,
+        retry_base_ms:     cfg.retry.retry_base_ms,
+        max_nudge_retries: cfg.retry.max_nudge_retries,
+        fallback_model:    cfg.retry.fallback_model.clone(),
+    };
+
     let loop_cfg = LoopConfig {
-        model,
+        model:         model.clone(),
         max_iterations: cfg.max_iterations,
         max_tokens:     cfg.max_tokens,
         temperature:    None,
+        compression:    compression_cfg.clone(),
+        recovery:       recovery_cfg,
     };
-    let mut agent = Agent::new(provider, tools, store.clone(), loop_cfg);
+
+    // Build the summarizing compressor (uses same provider, potentially cheaper model)
+    let compressor_model = if compression_cfg.model.is_empty() {
+        model.clone()
+    } else {
+        compression_cfg.model.clone()
+    };
+    let compressor = Arc::new(SummarizingCompressor::new(
+        provider.clone(),
+        compressor_model,
+    ));
+
+    let mut agent = Agent::new(provider, tools, store.clone(), loop_cfg)
+        .with_compressor(compressor as Arc<dyn helios_core::Compressor>);
 
     // ── Session ────────────────────────────────────────────────────────────
     let mut session = if let Some(sid) = &args.resume {

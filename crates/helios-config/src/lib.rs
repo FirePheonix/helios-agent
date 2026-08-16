@@ -96,6 +96,108 @@ pub struct MemoryConfig {
     pub path: String,
 }
 
+// ── Compression config ──────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompressionConfig {
+    #[serde(default = "yes")]
+    pub enabled:        bool,
+    /// Compress when estimated tokens exceed this fraction of context_window.
+    #[serde(default = "default_threshold_pct")]
+    pub threshold_pct:  f64,
+    /// Number of early turns to protect from summarization.
+    #[serde(default = "default_anchor_first")]
+    pub anchor_first:   usize,
+    /// Number of recent turns to protect from summarization.
+    #[serde(default = "default_anchor_last")]
+    pub anchor_last:    usize,
+    /// Model context window in tokens.
+    #[serde(default = "default_context_window")]
+    pub context_window: usize,
+    /// Model to use for summarization (empty = use agent's own model).
+    #[serde(default)]
+    pub model:          String,
+}
+
+fn default_threshold_pct()  -> f64   { 0.75 }
+fn default_anchor_first()   -> usize { 3 }
+fn default_anchor_last()    -> usize { 8 }
+fn default_context_window() -> usize { 200_000 }
+
+impl Default for CompressionConfig {
+    fn default() -> Self {
+        Self {
+            enabled:        true,
+            threshold_pct:  default_threshold_pct(),
+            anchor_first:   default_anchor_first(),
+            anchor_last:    default_anchor_last(),
+            context_window: default_context_window(),
+            model:          String::new(),
+        }
+    }
+}
+
+// ── Retry / recovery config ─────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetryConfig {
+    /// Max retries on rate-limit / provider error.
+    #[serde(default = "default_max_retries")]
+    pub max_retries:       usize,
+    /// Base delay (ms) for exponential backoff.
+    #[serde(default = "default_retry_base_ms")]
+    pub retry_base_ms:     u64,
+    /// Max retries for empty / dropped-tool-call nudge.
+    #[serde(default = "default_max_nudge_retries")]
+    pub max_nudge_retries: usize,
+    /// Fallback model — tried once on terminal provider failure.
+    #[serde(default)]
+    pub fallback_model:    String,
+}
+
+fn default_max_retries()       -> usize { 4 }
+fn default_retry_base_ms()     -> u64   { 500 }
+fn default_max_nudge_retries() -> usize { 3 }
+
+impl Default for RetryConfig {
+    fn default() -> Self {
+        Self {
+            max_retries:       default_max_retries(),
+            retry_base_ms:     default_retry_base_ms(),
+            max_nudge_retries: default_max_nudge_retries(),
+            fallback_model:    String::new(),
+        }
+    }
+}
+
+// ── Guardrails config ───────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardrailPolicy {
+    /// Always run tools without asking.
+    Auto,
+    /// Ask for confirmation before running commands that match dangerous patterns.
+    #[default]
+    AskOnDangerous,
+    /// Ask for confirmation before every tool call.
+    AskAlways,
+    /// Block all tool execution.
+    DenyAll,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuardrailsConfig {
+    #[serde(default)]
+    pub policy: GuardrailPolicy,
+}
+
+impl Default for GuardrailsConfig {
+    fn default() -> Self {
+        Self { policy: GuardrailPolicy::AskOnDangerous }
+    }
+}
+
 // ── Top-level config ────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +236,18 @@ pub struct Config {
     /// Directory to auto-discover subprocess tool plugins.
     #[serde(default)]
     pub plugin_dir: String,
+
+    // ── Context compression ──────────────────────────────────────────────
+    #[serde(default)]
+    pub compression: CompressionConfig,
+
+    // ── Error recovery / retry ───────────────────────────────────────────
+    #[serde(default)]
+    pub retry: RetryConfig,
+
+    // ── Tool guardrails ──────────────────────────────────────────────────
+    #[serde(default)]
+    pub guardrails: GuardrailsConfig,
 }
 
 fn default_max_iter()   -> usize { 50 }
@@ -152,6 +266,9 @@ impl Default for Config {
             memory:         MemoryConfig::default(),
             skills_dir:     String::new(),
             plugin_dir:     String::new(),
+            compression:    CompressionConfig::default(),
+            retry:          RetryConfig::default(),
+            guardrails:     GuardrailsConfig::default(),
         }
     }
 }
