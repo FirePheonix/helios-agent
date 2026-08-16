@@ -1,27 +1,23 @@
-//! Native Anthropic Messages API provider.
+﻿//! Native Anthropic Messages API provider.
 //!
-//! Uses the Anthropic Messages API directly (not the OpenAI compatibility
-//! layer) so we get proper prompt-cache control headers, thinking blocks,
-//! and accurate token usage including cache_read / cache_write tokens.
+//! # Native web search
 //!
-//! # Prompt caching — 4 breakpoints
+//! When `HELIOS_ANTHROPIC_SEARCH=1` is set (or auto-detected on models that
+//! support it), a `web_search_tool` is injected into every request.
+//! Anthropic executes the search server-side â€” no separate API key or HTTP
+//! call from helios. Results appear as `tool_result` blocks in the stream.
 //!
-//! Anthropic supports up to 4 cache breakpoints per request. We place them at:
+//! Requires beta header: `web-search-2025-03-05`
+//! Supported models: claude-3-5-sonnet-20241022+, claude-3-7-*, claude-opus-4-*
 //!
-//! 1. End of the static system prompt (always, `ephemeral` or `persistent`)
-//! 2. End of the tool schema array (when tools are present)
-//! 3. Last-but-one completed tool-call transaction (assistant + tool-result pair)
+//! # Prompt caching â€” 4 breakpoints
+//!
+//! 1. End of the static system prompt
+//! 2. End of the tool schema array
+//! 3. Last-but-one completed tool-call transaction
 //! 4. Most recent completed tool-call transaction
 //!
-//! This gives maximum cache reuse across consecutive turns in the same session.
-//!
-//! ## TTL variants
-//!
-//! `cache_ttl` controls how long Anthropic holds cached prefixes:
-//! - `"ephemeral"` (default) — 5 minutes, no extra cost
-//! - `"persistent"` — 1 hour, billed at 25% of write cost per hour
-//!
-//! Set `HELIOS_CACHE_TTL=persistent` for long coding sessions.
+//! Set `HELIOS_CACHE_TTL=persistent` for 1-hour TTL (default: ephemeral/5min).
 
 use std::pin::Pin;
 
@@ -29,33 +25,60 @@ use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use reqwest::Client;
 use serde_json::{json, Value};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use helios_core::{ChatRequest, Provider, StreamEvent, TokenUsage};
 
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION:  &str = "2023-06-01";
-const ANTHROPIC_BETA:     &str = "prompt-caching-2024-07-31";
+
+/// Beta headers â€” comma-separated when multiple are needed
+const BETA_CACHE:  &str = "prompt-caching-2024-07-31";
+const BETA_SEARCH: &str = "web-search-2025-03-05";
 
 pub struct AnthropicProvider {
-    api_key:   String,
-    client:    Client,
-    cache_ttl: String, // "ephemeral" | "persistent"
+    api_key:        String,
+    client:         Client,
+    cache_ttl:      String,
+    /// Inject native web search tool into every request.
+    native_search:  bool,
 }
 
 impl AnthropicProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         let cache_ttl = std::env::var("HELIOS_CACHE_TTL")
             .unwrap_or_else(|_| "ephemeral".into());
+
+        // Enable native search if explicitly set, or auto-enable for supported models
+        // (can always be overridden per-request)
+        let native_search = std::env::var("HELIOS_ANTHROPIC_SEARCH")
+            .map(|v| v == "1" || v.to_lowercase() == "true")
+            .unwrap_or(true); // default ON â€” Anthropic search is free to declare
+
+        if native_search {
+            info!("Anthropic native web search enabled (set HELIOS_ANTHROPIC_SEARCH=0 to disable)");
+        }
+
         Self {
-            api_key:   api_key.into(),
-            cache_ttl: if cache_ttl == "persistent" { "persistent".into() } else { "ephemeral".into() },
-            client:    Client::builder()
-                .timeout(std::time::Duration::from_secs(600)) // longer for thinking models
+            api_key:       api_key.into(),
+            cache_ttl:     if cache_ttl == "persistent" { "persistent".into() } else { "ephemeral".into() },
+            native_search,
+            client: Client::builder()
+                .timeout(std::time::Duration::from_secs(600))
                 .build()
                 .expect("Failed to build HTTP client"),
         }
     }
+}
+
+/// Returns true if the model supports Anthropic's native web_search_tool.
+fn supports_native_search(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.contains("claude-3-5-sonnet") && !m.contains("20240620") // 3-5 sonnet Oct 2024+
+        || m.contains("claude-3-7")
+        || m.contains("claude-opus-4")
+        || m.contains("claude-sonnet-4")
+        || m.contains("claude-haiku-4")
 }
 
 #[async_trait]
@@ -67,13 +90,27 @@ impl Provider for AnthropicProvider {
         &self,
         req: ChatRequest,
     ) -> anyhow::Result<Pin<Box<dyn Stream<Item = anyhow::Result<StreamEvent>> + Send>>> {
-        // ── Convert messages ──────────────────────────────────────────────
+        let use_search = self.native_search && supports_native_search(&req.model);
+
+        // â”€â”€ Convert messages â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         let (system_blocks, messages) = convert_messages_with_cache(&req.messages, &self.cache_ttl);
 
-        // ── Convert tools with cache breakpoint on schema ─────────────────
-        let tools = build_tools_with_cache(&req.tools, &self.cache_ttl);
+        // â”€â”€ Build tools array â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        // Start with agent-registered tools (converted + cache breakpoint)
+        let mut tools = build_tools_with_cache(&req.tools, &self.cache_ttl);
 
-        // ── Build request body ────────────────────────────────────────────
+        // Inject Anthropic native web_search_tool if supported
+        // It goes LAST in the array so it doesn't disturb existing cache breakpoints
+        if use_search {
+            tools.push(json!({
+                "type": "web_search_tool",
+                "name": "web_search",
+                "max_uses": 5,
+            }));
+            debug!("Anthropic native web_search_tool injected");
+        }
+
+        // â”€â”€ Build request body â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         let mut body = json!({
             "model":      req.model,
             "max_tokens": req.max_tokens,
@@ -91,23 +128,27 @@ impl Provider for AnthropicProvider {
             body["temperature"] = json!(temp);
         }
 
-        // Enable extended thinking for models that support it
+        // Extended thinking for supported models
         if is_thinking_model(&req.model) {
-            body["thinking"] = json!({
-                "type": "enabled",
-                "budget_tokens": 10000,
-            });
-            // Thinking requires temperature=1
+            body["thinking"] = json!({ "type": "enabled", "budget_tokens": 10000 });
             body["temperature"] = json!(1);
         }
 
-        debug!("POST {} model={} cache_ttl={}", ANTHROPIC_API_URL, req.model, self.cache_ttl);
+        // â”€â”€ Beta headers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        // Combine cache + search beta headers if both are active
+        let beta_header = if use_search {
+            format!("{},{}", BETA_CACHE, BETA_SEARCH)
+        } else {
+            BETA_CACHE.to_owned()
+        };
+
+        debug!("POST {} model={} cache_ttl={} search={}", ANTHROPIC_API_URL, req.model, self.cache_ttl, use_search);
 
         let response = self.client
             .post(ANTHROPIC_API_URL)
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("anthropic-beta", ANTHROPIC_BETA)
+            .header("anthropic-beta", &beta_header)
             .header("content-type", "application/json")
             .json(&body)
             .send()
@@ -115,7 +156,7 @@ impl Provider for AnthropicProvider {
 
         if !response.status().is_success() {
             let status = response.status();
-            let text = response.text().await.unwrap_or_default();
+            let text   = response.text().await.unwrap_or_default();
             anyhow::bail!("Anthropic error {status}: {text}");
         }
 
@@ -124,40 +165,30 @@ impl Provider for AnthropicProvider {
     }
 }
 
-// ── Cache helpers ──────────────────────────────────────────────────────────
+// â”€â”€ Cache helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 fn cache_control(ttl: &str) -> Value {
     json!({"type": ttl})
 }
 
-/// Returns true if the model supports extended thinking.
 fn is_thinking_model(model: &str) -> bool {
     model.contains("claude-3-7") || model.contains("claude-opus-4")
 }
 
-/// Build the system blocks array.
-/// Breakpoint 1 goes on the last (or only) system block — the static prefix.
 fn build_system_blocks(system_text: &str, ttl: &str) -> Vec<Value> {
-    // Split on a magic comment if present for static/volatile split, otherwise treat all as static
     let marker = "\n\n<!-- VOLATILE -->\n";
     if let Some(split_pos) = system_text.find(marker) {
-        let static_part  = &system_text[..split_pos];
+        let static_part   = &system_text[..split_pos];
         let volatile_part = &system_text[split_pos + marker.len()..];
         vec![
-            // Breakpoint 1: end of static prefix
             json!({ "type": "text", "text": static_part,   "cache_control": cache_control(ttl) }),
-            // Breakpoint 2: end of volatile tail (no cache — changes every turn)
             json!({ "type": "text", "text": volatile_part }),
         ]
     } else {
-        // Single block — breakpoint 1 on entire system prompt
-        vec![
-            json!({ "type": "text", "text": system_text, "cache_control": cache_control(ttl) }),
-        ]
+        vec![ json!({ "type": "text", "text": system_text, "cache_control": cache_control(ttl) }) ]
     }
 }
 
-/// Place a cache breakpoint on the last tool in the schema array (breakpoint 2 slot).
 fn build_tools_with_cache(openai_tools: &[Value], ttl: &str) -> Vec<Value> {
     let mut tools: Vec<Value> = openai_tools.iter().map(|t| {
         let f = &t["function"];
@@ -168,39 +199,28 @@ fn build_tools_with_cache(openai_tools: &[Value], ttl: &str) -> Vec<Value> {
         })
     }).collect();
 
-    // Cache breakpoint on the last tool — tool schemas rarely change within a session
     if let Some(last) = tools.last_mut() {
         last["cache_control"] = cache_control(ttl);
     }
     tools
 }
 
-// ── Message format conversion with cache breakpoints ──────────────────────
+// â”€â”€ Message conversion with cache breakpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/// Convert OpenAI-format wire messages to Anthropic format, injecting up to
-/// 2 cache breakpoints on the last two completed tool-call transactions
-/// (breakpoints 3 and 4).
-///
-/// A "completed transaction" is an assistant message with tool_calls followed
-/// immediately by one or more tool-result user messages.
 fn convert_messages_with_cache(messages: &[Value], ttl: &str) -> (Vec<Value>, Vec<Value>) {
     let mut system_text = String::new();
     let mut raw: Vec<Value> = Vec::new();
 
-    // First pass: extract system and build flat message list
     for msg in messages {
         let role = msg["role"].as_str().unwrap_or("");
         match role {
             "system" => {
-                if let Some(s) = msg["content"].as_str() {
-                    system_text = s.to_owned();
-                }
+                if let Some(s) = msg["content"].as_str() { system_text = s.to_owned(); }
             }
             "user" | "assistant" => {
                 raw.push(convert_single_message(msg));
             }
             "tool" => {
-                // Merge consecutive tool results into one user message
                 let tool_use_id = msg["tool_call_id"].as_str().unwrap_or("");
                 let content     = msg["content"].as_str().unwrap_or("");
                 let block = json!({
@@ -208,7 +228,6 @@ fn convert_messages_with_cache(messages: &[Value], ttl: &str) -> (Vec<Value>, Ve
                     "tool_use_id": tool_use_id,
                     "content":     content,
                 });
-                // Append to last user message if it already has tool_results, else push new
                 if let Some(last) = raw.last_mut() {
                     if last["role"] == "user" {
                         if let Some(arr) = last["content"].as_array_mut() {
@@ -223,84 +242,49 @@ fn convert_messages_with_cache(messages: &[Value], ttl: &str) -> (Vec<Value>, Ve
         }
     }
 
-    // Second pass: find the last 2 completed tool-call transactions and mark them
-    // A transaction boundary = assistant message with tool_use blocks
+    // Place cache breakpoints on the last 2 completed tool-call transactions
     let mut transaction_ends: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < raw.len() {
-        let msg = &raw[i];
-        // An assistant message with tool_use content = start of a transaction
-        if msg["role"] == "assistant" && has_tool_use(msg) {
-            // Walk forward past all the tool-result user messages
+        if raw[i]["role"] == "assistant" && has_tool_use(&raw[i]) {
             let mut j = i + 1;
-            while j < raw.len() {
-                if raw[j]["role"] == "user" && has_tool_result(&raw[j]) {
-                    j += 1;
-                } else {
-                    break;
-                }
+            while j < raw.len() && raw[j]["role"] == "user" && has_tool_result(&raw[j]) {
+                j += 1;
             }
-            // j-1 is the last tool-result message of this transaction
-            if j > i + 1 {
-                transaction_ends.push(j - 1);
-            }
+            if j > i + 1 { transaction_ends.push(j - 1); }
             i = j;
         } else {
             i += 1;
         }
     }
 
-    // Place cache breakpoints on the last 2 transaction ends (breakpoints 3 & 4)
-    let bp_indices: Vec<usize> = transaction_ends.iter()
-        .rev()
-        .take(2)
-        .copied()
-        .collect();
-
-    for idx in &bp_indices {
+    for idx in transaction_ends.iter().rev().take(2) {
         if let Some(msg) = raw.get_mut(*idx) {
             inject_cache_control_on_last_block(msg, ttl);
         }
     }
 
-    let system_blocks = if system_text.is_empty() {
-        vec![]
-    } else {
-        build_system_blocks(&system_text, ttl)
-    };
-
+    let system_blocks = if system_text.is_empty() { vec![] } else { build_system_blocks(&system_text, ttl) };
     (system_blocks, raw)
 }
 
-/// Convert a single non-system OpenAI message to Anthropic format.
 fn convert_single_message(msg: &Value) -> Value {
     let role = msg["role"].as_str().unwrap_or("user");
-
-    // Assistant with tool_calls
     if role == "assistant" {
         if let Some(calls) = msg["tool_calls"].as_array() {
             let mut content: Vec<Value> = Vec::new();
             let text = msg["content"].as_str().unwrap_or("");
-            if !text.is_empty() {
-                content.push(json!({ "type": "text", "text": text }));
-            }
+            if !text.is_empty() { content.push(json!({ "type": "text", "text": text })); }
             for call in calls {
                 let name  = call["function"]["name"].as_str().unwrap_or("");
                 let args  = call["function"]["arguments"].as_str().unwrap_or("{}");
                 let id    = call["id"].as_str().unwrap_or("");
                 let input: Value = serde_json::from_str(args).unwrap_or(json!({}));
-                content.push(json!({
-                    "type":        "tool_use",
-                    "id":          id,
-                    "name":        name,
-                    "input":       input,
-                }));
+                content.push(json!({ "type": "tool_use", "id": id, "name": name, "input": input }));
             }
             return json!({ "role": "assistant", "content": content });
         }
     }
-
-    // Plain user or assistant
     json!({ "role": role, "content": msg["content"] })
 }
 
@@ -316,7 +300,6 @@ fn has_tool_result(msg: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// Inject `cache_control` on the last content block of a message.
 fn inject_cache_control_on_last_block(msg: &mut Value, ttl: &str) {
     if let Some(arr) = msg["content"].as_array_mut() {
         if let Some(last) = arr.last_mut() {
@@ -325,7 +308,7 @@ fn inject_cache_control_on_last_block(msg: &mut Value, ttl: &str) {
     }
 }
 
-// ── Anthropic SSE parser ──────────────────────────────────────────────────
+// â”€â”€ SSE parser â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 fn parse_anthropic_sse(
     byte_stream: impl Stream<Item = reqwest::Result<bytes::Bytes>> + Send + 'static,
@@ -335,7 +318,7 @@ fn parse_anthropic_sse(
     let mut output_tokens: u64 = 0;
     let mut cache_read:    u64 = 0;
     let mut cache_write:   u64 = 0;
-    let mut tool_index: usize = 0;
+    let mut tool_index: usize  = 0;
 
     async_stream::stream! {
         futures::pin_mut!(byte_stream);
@@ -349,8 +332,8 @@ fn parse_anthropic_sse(
             while let Some(pos) = buffer.find('\n') {
                 let line = buffer[..pos].trim().to_owned();
                 buffer.drain(..=pos);
-
                 if line.is_empty() { continue; }
+
                 if let Some(data) = line.strip_prefix("data: ") {
                     let v: Value = match serde_json::from_str(data) {
                         Ok(v) => v,
@@ -370,11 +353,14 @@ fn parse_anthropic_sse(
                             let block = &v["content_block"];
                             match block["type"].as_str().unwrap_or("") {
                                 "tool_use" => {
+                                    let name = block["name"].as_str().unwrap_or("");
+                                    // web_search_tool results come back as tool_use blocks
+                                    // with name "web_search" â€” treat them like any other tool
                                     tool_index = v["index"].as_u64().unwrap_or(0) as usize;
                                     yield Ok(StreamEvent::ToolCallStart {
                                         index: tool_index,
                                         id:    block["id"].as_str().unwrap_or("").to_owned(),
-                                        name:  block["name"].as_str().unwrap_or("").to_owned(),
+                                        name:  name.to_owned(),
                                     });
                                 }
                                 _ => {}
