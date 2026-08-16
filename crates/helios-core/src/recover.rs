@@ -138,8 +138,20 @@ pub fn user_facing_error(err: &anyhow::Error, reason: &FailoverReason, retries_d
             summarize_raw_error(&raw)
         ),
 
-        // These are handled inline in agent.rs, not surfaced here
-        _ => summarize_raw_error(&raw),
+        // These are handled inline in agent.rs, not surfaced as terminal errors
+        FailoverReason::EmptyResponse | FailoverReason::DroppedToolCalls => {
+            "Model returned an empty or incomplete response after multiple retries.\n\
+             Try rephrasing your prompt or breaking the task into smaller steps.".into()
+        }
+
+        FailoverReason::StreamInterrupted => {
+            format!(
+                "The response stream was interrupted {} time(s) and could not be recovered.\n\
+                 This usually means a network issue or the provider closing the connection.\n\
+                 Try again -- if it keeps happening, check your network or switch providers.",
+                retries_done
+            )
+        }
     }
 }
 
