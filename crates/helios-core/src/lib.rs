@@ -30,7 +30,7 @@ pub use recover::{
     EMPTY_RESPONSE_NUDGE, DROPPED_TOOLCALL_NUDGE, CONTINUATION_NUDGE,
 };
 pub use sanitize::sanitize_messages;
-pub use store::SessionStore;
+pub use store::{SessionStore, SearchResult, ModelUsageRow, CronJobRow};
 pub use tools::{Tool, ToolRouter};
 pub use types::{
     AgentEvent, ChatRequest, Content, FunctionCall, Message, Role,

@@ -22,8 +22,12 @@ use helios_core::{
     CompressionConfig, RecoveryConfig, SummarizingCompressor,
 };
 use helios_config::{Config, ModuleConfig, helios_home};
+use helios_tools::GuardrailPolicy;
 use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, openai::OpenAIConfig};
-use helios_tools::{TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool};
+use helios_tools::{
+    TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, SessionSearchTool,
+    GuardrailChecker, GuardrailDecision,
+};
 use helios_mcp::discover_subprocess_tools;
 
 // ── Args ───────────────────────────────────────────────────────────────────
@@ -35,12 +39,13 @@ struct Args {
     oneshot:  Option<String>,
     list:     bool,
     install:  bool,
+    yolo:     bool,
 }
 
 fn parse_args() -> Args {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args { model: None, provider: None, resume: None,
-                       oneshot: None, list: false, install: false };
+                       oneshot: None, list: false, install: false, yolo: false };
     let mut i = 0;
     while i < raw.len() {
         match raw[i].as_str() {
@@ -49,6 +54,7 @@ fn parse_args() -> Args {
             "-r" | "--resume"   => { i += 1; a.resume   = raw.get(i).cloned(); }
             "--list" | "-l"     => a.list    = true,
             "install"           => a.install = true,
+            "--yolo"            => a.yolo    = true,
             s if !s.starts_with('-') => {
                 a.oneshot = Some(raw[i..].join(" "));
                 break;
@@ -223,6 +229,23 @@ fn print_event(event: &AgentEvent) {
     }
 }
 
+// ── Guardrail prompt ────────────────────────────────────────────────────────
+
+/// Print a guardrail warning and prompt the user Y/n.
+/// Returns `true` if the user approves.
+fn guardrail_prompt(cmd: &str, reason: &str) -> bool {
+    use std::io::{Write, BufRead};
+    eprintln!("\n\x1b[33m[guardrail] Potentially dangerous command detected ({reason}):\x1b[0m");
+    eprintln!("  {cmd}");
+    eprint!("  Run anyway? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    let stdin = std::io::stdin();
+    let _ = stdin.lock().read_line(&mut line);
+    let answer = line.trim().to_lowercase();
+    answer == "y" || answer == "yes"
+}
+
 // ── System prompt ──────────────────────────────────────────────────────────
 
 async fn build_system_prompt(
@@ -361,6 +384,10 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(db_path.parent().unwrap())?;
     let store = Arc::new(SessionStore::open(&db_path)?);
 
+    // Register session_search tool now that we have the store
+    if cfg.modules.tools {
+        tools.register_boxed(Box::new(SessionSearchTool { store: store.clone() }));
+    }
     // ── --list ────────────────────────────────────────────────────────────
     if args.list {
         let sessions = store.list_sessions(20)?;
@@ -423,28 +450,67 @@ async fn main() -> anyhow::Result<()> {
     let mut agent = Agent::new(provider, tools, store.clone(), loop_cfg)
         .with_compressor(compressor as Arc<dyn helios_core::Compressor>);
 
+    // Build guardrail checker — map config policy to tools policy
+    let is_interactive = args.oneshot.is_none();
+    let guardrail_policy = match cfg.guardrails.policy {
+        helios_config::GuardrailPolicy::Auto            => GuardrailPolicy::Auto,
+        helios_config::GuardrailPolicy::AskOnDangerous  => GuardrailPolicy::AskOnDangerous,
+        helios_config::GuardrailPolicy::AskAlways       => GuardrailPolicy::AskAlways,
+        helios_config::GuardrailPolicy::DenyAll         => GuardrailPolicy::DenyAll,
+    };
+    let guardrail = GuardrailChecker::new(
+        guardrail_policy,
+        is_interactive,
+        args.yolo,
+    );
+    let agent_interrupt = agent.interrupt.clone();
+
     // ── Session ────────────────────────────────────────────────────────────
+    // P2a: Upsert system prompt for content-addressed dedup + cache-stable resume
+    let prompt_hash = store.upsert_system_prompt(&system_prompt)?;
+
     let mut session = if let Some(sid) = &args.resume {
         let row = store.get_session(sid)?
             .with_context(|| format!("session not found: {sid}"))?;
         let messages = store.load_messages(sid)?;
+        // On resume: try to load the exact original bytes for byte-stable cache hit
+        let resume_prompt = row.system_prompt_hash
+            .as_deref()
+            .and_then(|h| store.load_system_prompt(h).ok().flatten())
+            .or(row.system_prompt)
+            .unwrap_or_else(|| system_prompt.clone());
         println!("Resuming session {} ({} messages)", sid, messages.len());
         Session {
             id:            sid.clone(),
             messages,
-            system_prompt: row.system_prompt.unwrap_or_else(|| system_prompt.clone()),
+            system_prompt: resume_prompt,
             input_tokens:  row.input_tokens as u64,
             output_tokens: row.output_tokens as u64,
         }
     } else {
-        Session::new(system_prompt, &agent.config.model)
+        let s = Session::new(system_prompt, &agent.config.model);
+        // Attach prompt hash once session is created (happens lazily in first agent.run)
+        let _ = store.set_session_prompt_hash(&s.id, &prompt_hash); // may fail before session exists — ok
+        s
     };
 
     // ── One-shot ───────────────────────────────────────────────────────────
     if let Some(input) = args.oneshot {
-        agent.run(&mut session, &input, &mut |e| print_event(&e)).await?;
+        agent.run(&mut session, &input, &mut |e| {
+            if let AgentEvent::ToolStart { ref name, ref args } = e {
+                let decision = guardrail.check(name, args, &mut |cmd, reason| {
+                    guardrail_prompt(cmd, reason)
+                });
+                if let GuardrailDecision::Block(msg) = decision {
+                    eprintln!("\x1b[31m[guardrail] blocked: {msg}\x1b[0m");
+                    agent_interrupt.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+            }
+            print_event(&e);
+        }).await?;
         println!();
-        maybe_run_curator(&cfg).await;
+        maybe_run_background(&cfg, &session, agent.provider.clone(), &model).await;
         return Ok(());
     }
 
@@ -478,7 +544,19 @@ async fn main() -> anyhow::Result<()> {
                 }
                 let _ = rl.add_history_entry(&input);
                 println!();
-                agent.run(&mut session, &input, &mut |e| print_event(&e)).await?;
+                agent.run(&mut session, &input, &mut |e| {
+                    if let AgentEvent::ToolStart { ref name, ref args } = e {
+                        let decision = guardrail.check(name, args, &mut |cmd, reason| {
+                            guardrail_prompt(cmd, reason)
+                        });
+                        if let GuardrailDecision::Block(msg) = decision {
+                            eprintln!("\x1b[31m[guardrail] blocked: {msg}\x1b[0m");
+                            agent_interrupt.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                    print_event(&e);
+                }).await?;
                 println!();
             }
             Err(rustyline::error::ReadlineError::Interrupted) |
@@ -490,18 +568,58 @@ async fn main() -> anyhow::Result<()> {
     println!("\nSession: {}", session.id);
     println!("Tokens:  in={} out={}", session.input_tokens, session.output_tokens);
 
-    maybe_run_curator(&cfg).await;
+    maybe_run_background(&cfg, &session, agent.provider.clone(), &model).await;
     Ok(())
 }
 
-// ── Curator on exit ─────────────────────────────────────────────────────────
+// ── Post-session background tasks ───────────────────────────────────────────
 
-async fn maybe_run_curator(cfg: &Config) {
-    if cfg.modules.skills {
-        tokio::spawn(async {
-            helios_skills::Curator::default().run().await;
-        });
-    }
+async fn maybe_run_background(
+    cfg:      &Config,
+    session:  &Session,
+    provider: Arc<dyn helios_core::Provider>,
+    model:    &str,
+) {
+    if !cfg.modules.skills { return; }
+
+    // Curator: manage stale/archived skills lifecycle
+    let curator_task = tokio::spawn(async {
+        helios_skills::Curator::default().run().await;
+    });
+
+    // Background review: generate new skills from this session
+    let messages: Vec<(String, String)> = session.messages.iter()
+        .filter(|m| !m.ephemeral)
+        .map(|m| {
+            let role = match m.role {
+                helios_core::Role::User      => "User".into(),
+                helios_core::Role::Assistant => "Assistant".into(),
+                helios_core::Role::Tool      => "Tool".into(),
+                helios_core::Role::System    => "System".into(),
+            };
+            (role, m.content.as_text().to_owned())
+        })
+        .collect();
+
+    // Use a cheaper model for review if configured, else same model
+    let review_model = if cfg.compression.model.is_empty() {
+        model.to_owned()
+    } else {
+        cfg.compression.model.clone()
+    };
+
+    let reviewer = helios_skills::BackgroundReviewer {
+        messages,
+        provider,
+        model: review_model,
+    };
+
+    let _review_task = tokio::spawn(async move {
+        reviewer.run().await;
+    });
+
+    // Wait for curator (fast), let reviewer run in background
+    let _ = curator_task.await;
 }
 
 // ── Module display ──────────────────────────────────────────────────────────

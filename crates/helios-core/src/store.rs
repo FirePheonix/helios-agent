@@ -1,7 +1,20 @@
 ﻿//! Session persistence — SQLite WAL-mode store.
 //!
-//! Stores sessions and messages. Supports resume, compression markers,
-//! and the distributed compression lock.
+//! Schema v2 additions (P2a — system prompt SHA-256 dedup):
+//!   - `system_prompts` table: content-addressed by SHA-256 hash
+//!   - `sessions.system_prompt_hash` column: references system_prompts
+//!
+//! Schema v3 additions (P2c — FTS5 session search):
+//!   - `messages_fts` virtual table with insert/update/delete triggers
+//!
+//! Schema v4 additions (P3a — per-model cost tracking):
+//!   - `session_model_usage` table
+//!
+//! Schema v5 additions (P4a — gateway routing):
+//!   - `gateway_routing` table
+//!
+//! Schema v6 additions (P4c — cron jobs):
+//!   - `cron_jobs` table
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,15 +33,24 @@ PRAGMA foreign_keys = ON;
 PRAGMA synchronous  = NORMAL;
 
 CREATE TABLE IF NOT EXISTS sessions (
-    id               TEXT PRIMARY KEY,
-    model            TEXT NOT NULL,
-    system_prompt    TEXT,
-    platform         TEXT NOT NULL DEFAULT 'cli',
-    started_at       REAL NOT NULL,
-    last_activity_at REAL,
-    title            TEXT,
-    input_tokens     INTEGER NOT NULL DEFAULT 0,
-    output_tokens    INTEGER NOT NULL DEFAULT 0
+    id                   TEXT PRIMARY KEY,
+    model                TEXT NOT NULL,
+    system_prompt        TEXT,
+    system_prompt_hash   TEXT,
+    platform             TEXT NOT NULL DEFAULT 'cli',
+    started_at           REAL NOT NULL,
+    last_activity_at     REAL,
+    title                TEXT,
+    input_tokens         INTEGER NOT NULL DEFAULT 0,
+    output_tokens        INTEGER NOT NULL DEFAULT 0
+);
+
+-- P2a: Content-addressed system prompts (SHA-256 dedup).
+-- Multiple sessions with identical prompts share one row.
+CREATE TABLE IF NOT EXISTS system_prompts (
+    hash       TEXT PRIMARY KEY,
+    content    TEXT NOT NULL,
+    created_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -36,7 +58,7 @@ CREATE TABLE IF NOT EXISTS messages (
     session_id    TEXT    NOT NULL REFERENCES sessions(id),
     role          TEXT    NOT NULL,
     content       TEXT,
-    tool_calls    TEXT,       -- JSON array of ToolCall
+    tool_calls    TEXT,
     tool_call_id  TEXT,
     name          TEXT,
     reasoning     TEXT,
@@ -47,6 +69,74 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_msg_session
     ON messages(session_id, active);
+
+-- P2c: FTS5 full-text search on message content.
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    content,
+    role UNINDEXED,
+    session_id UNINDEXED,
+    content='messages',
+    content_rowid='id',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai
+AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content, role, session_id)
+    VALUES (new.id, new.content, new.role, new.session_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad
+AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content, role, session_id)
+    VALUES ('delete', old.id, old.content, old.role, old.session_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_au
+AFTER UPDATE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content, role, session_id)
+    VALUES ('delete', old.id, old.content, old.role, old.session_id);
+    INSERT INTO messages_fts(rowid, content, role, session_id)
+    VALUES (new.id, new.content, new.role, new.session_id);
+END;
+
+-- P3a: Per-model cost tracking within a session.
+CREATE TABLE IF NOT EXISTS session_model_usage (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id          TEXT    NOT NULL REFERENCES sessions(id),
+    model               TEXT    NOT NULL,
+    provider            TEXT    NOT NULL DEFAULT '',
+    prompt_tokens       INTEGER NOT NULL DEFAULT 0,
+    completion_tokens   INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens   INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens  INTEGER NOT NULL DEFAULT 0,
+    api_calls           INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd  REAL    NOT NULL DEFAULT 0.0,
+    recorded_at         REAL    NOT NULL,
+    UNIQUE(session_id, model)
+);
+
+-- P4a: Platform gateway session routing.
+CREATE TABLE IF NOT EXISTS gateway_routing (
+    platform    TEXT NOT NULL,
+    chat_key    TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    model       TEXT NOT NULL DEFAULT '',
+    created_at  REAL NOT NULL,
+    PRIMARY KEY (platform, chat_key)
+);
+
+-- P4c: Cron job definitions.
+CREATE TABLE IF NOT EXISTS cron_jobs (
+    id          TEXT PRIMARY KEY,
+    schedule    TEXT NOT NULL,
+    prompt      TEXT NOT NULL,
+    model       TEXT NOT NULL DEFAULT '',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  REAL NOT NULL,
+    last_run    REAL,
+    next_run    REAL
+);
 
 CREATE TABLE IF NOT EXISTS compression_locks (
     session_id  TEXT PRIMARY KEY,
@@ -60,13 +150,14 @@ CREATE TABLE IF NOT EXISTS compression_locks (
 
 #[derive(Debug, Clone)]
 pub struct SessionRow {
-    pub id:           String,
-    pub model:        String,
-    pub system_prompt: Option<String>,
-    pub platform:     String,
-    pub title:        Option<String>,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
+    pub id:                  String,
+    pub model:               String,
+    pub system_prompt:       Option<String>,
+    pub system_prompt_hash:  Option<String>,
+    pub platform:            String,
+    pub title:               Option<String>,
+    pub input_tokens:        i64,
+    pub output_tokens:       i64,
 }
 
 // ── SessionStore ────────────────────────────────────────────────────────────
@@ -135,18 +226,19 @@ impl SessionStore {
     pub fn get_session(&self, id: &str) -> anyhow::Result<Option<SessionRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, model, system_prompt, platform, title, input_tokens, output_tokens
+            "SELECT id, model, system_prompt, system_prompt_hash, platform, title, input_tokens, output_tokens
              FROM sessions WHERE id = ?1"
         )?;
         let row = stmt.query_row(params![id], |r| {
             Ok(SessionRow {
-                id:            r.get(0)?,
-                model:         r.get(1)?,
-                system_prompt: r.get(2)?,
-                platform:      r.get(3)?,
-                title:         r.get(4)?,
-                input_tokens:  r.get(5)?,
-                output_tokens: r.get(6)?,
+                id:                 r.get(0)?,
+                model:              r.get(1)?,
+                system_prompt:      r.get(2)?,
+                system_prompt_hash: r.get(3)?,
+                platform:           r.get(4)?,
+                title:              r.get(5)?,
+                input_tokens:       r.get(6)?,
+                output_tokens:      r.get(7)?,
             })
         }).optional()?;
         Ok(row)
@@ -155,18 +247,19 @@ impl SessionStore {
     pub fn list_sessions(&self, limit: usize) -> anyhow::Result<Vec<SessionRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, model, system_prompt, platform, title, input_tokens, output_tokens
+            "SELECT id, model, system_prompt, system_prompt_hash, platform, title, input_tokens, output_tokens
              FROM sessions ORDER BY last_activity_at DESC LIMIT ?1"
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             Ok(SessionRow {
-                id:            r.get(0)?,
-                model:         r.get(1)?,
-                system_prompt: r.get(2)?,
-                platform:      r.get(3)?,
-                title:         r.get(4)?,
-                input_tokens:  r.get(5)?,
-                output_tokens: r.get(6)?,
+                id:                 r.get(0)?,
+                model:              r.get(1)?,
+                system_prompt:      r.get(2)?,
+                system_prompt_hash: r.get(3)?,
+                platform:           r.get(4)?,
+                title:              r.get(5)?,
+                input_tokens:       r.get(6)?,
+                output_tokens:      r.get(7)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -342,6 +435,252 @@ impl SessionStore {
         )?;
         Ok(())
     }
+
+    // ── System prompt dedup (P2a) ──────────────────────────────────────────
+
+    /// Store a system prompt by its SHA-256 hash (content-addressed).
+    /// Returns the hex hash string. Idempotent — safe to call every session.
+    pub fn upsert_system_prompt(&self, content: &str) -> anyhow::Result<String> {
+        use sha2::{Sha256, Digest};
+        let hash = hex::encode(Sha256::digest(content.as_bytes()));
+        let now  = unix_now();
+        self.conn.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO system_prompts (hash, content, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![hash, content, now],
+        )?;
+        debug!("upserted system_prompt hash={}", &hash[..16]);
+        Ok(hash)
+    }
+
+    /// Load a system prompt by its SHA-256 hash.
+    /// Returns `None` if the hash is not found (old session before dedup was added).
+    pub fn load_system_prompt(&self, hash: &str) -> anyhow::Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let result = conn.query_row(
+            "SELECT content FROM system_prompts WHERE hash = ?1",
+            params![hash],
+            |r| r.get(0),
+        ).optional()?;
+        Ok(result)
+    }
+
+    /// Attach a system prompt hash to a session row.
+    pub fn set_session_prompt_hash(&self, session_id: &str, hash: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE sessions SET system_prompt_hash = ?1 WHERE id = ?2",
+            params![hash, session_id],
+        )?;
+        Ok(())
+    }
+
+    // ── FTS5 session search (P2c) ──────────────────────────────────────────
+
+    /// Full-text search across all sessions' messages.
+    ///
+    /// Returns `(session_id, role, content_snippet, bm25_rank)` tuples
+    /// ordered by relevance (best match first).
+    pub fn search_messages(
+        &self,
+        query: &str,
+        limit: usize,
+        session_id_filter: Option<&str>,
+    ) -> anyhow::Result<Vec<SearchResult>> {
+        let conn = self.conn.lock().unwrap();
+        let limit = limit as i64;
+
+        let rows: Vec<SearchResult> = if let Some(sid) = session_id_filter {
+            let mut stmt = conn.prepare(
+                "SELECT m.session_id, m.role, snippet(messages_fts, 0, '[', ']', '...', 16),
+                        bm25(messages_fts)
+                 FROM messages m
+                 JOIN messages_fts ON messages_fts.rowid = m.id
+                 WHERE messages_fts MATCH ?1 AND m.session_id = ?2 AND m.active = 1
+                 ORDER BY bm25(messages_fts) LIMIT ?3"
+            )?;
+            let r = stmt.query_map(params![query, sid, limit], row_to_search)?
+                .collect::<Result<Vec<_>, _>>()?;
+            r
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT m.session_id, m.role, snippet(messages_fts, 0, '[', ']', '...', 16),
+                        bm25(messages_fts)
+                 FROM messages m
+                 JOIN messages_fts ON messages_fts.rowid = m.id
+                 WHERE messages_fts MATCH ?1 AND m.active = 1
+                 ORDER BY bm25(messages_fts) LIMIT ?2"
+            )?;
+            let r = stmt.query_map(params![query, limit], row_to_search)?
+                .collect::<Result<Vec<_>, _>>()?;
+            r
+        };
+
+        Ok(rows)
+    }
+
+    // ── Per-model usage tracking (P3a) ─────────────────────────────────────
+
+    /// Record token usage for a model within a session.
+    /// Uses UPSERT — adds to existing row for this (session_id, model) pair.
+    pub fn record_model_usage(
+        &self,
+        session_id:        &str,
+        model:             &str,
+        provider:          &str,
+        prompt_tokens:     u64,
+        completion_tokens: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens:u64,
+        estimated_cost:    f64,
+    ) -> anyhow::Result<()> {
+        let now = unix_now();
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO session_model_usage
+                (session_id, model, provider,
+                 prompt_tokens, completion_tokens,
+                 cache_read_tokens, cache_write_tokens,
+                 api_calls, estimated_cost_usd, recorded_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,?9)
+             ON CONFLICT(session_id, model) DO UPDATE SET
+                prompt_tokens      = prompt_tokens      + excluded.prompt_tokens,
+                completion_tokens  = completion_tokens  + excluded.completion_tokens,
+                cache_read_tokens  = cache_read_tokens  + excluded.cache_read_tokens,
+                cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+                api_calls          = api_calls          + 1,
+                estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
+                recorded_at        = excluded.recorded_at",
+            params![
+                session_id, model, provider,
+                prompt_tokens as i64, completion_tokens as i64,
+                cache_read_tokens as i64, cache_write_tokens as i64,
+                estimated_cost, now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get total usage breakdown for a session.
+    pub fn get_session_usage(&self, session_id: &str) -> anyhow::Result<Vec<ModelUsageRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT model, provider, prompt_tokens, completion_tokens,
+                    cache_read_tokens, cache_write_tokens, api_calls, estimated_cost_usd
+             FROM session_model_usage WHERE session_id = ?1
+             ORDER BY estimated_cost_usd DESC"
+        )?;
+        let rows = stmt.query_map(params![session_id], |r| {
+            Ok(ModelUsageRow {
+                model:              r.get(0)?,
+                provider:           r.get(1)?,
+                prompt_tokens:      r.get::<_, i64>(2)? as u64,
+                completion_tokens:  r.get::<_, i64>(3)? as u64,
+                cache_read_tokens:  r.get::<_, i64>(4)? as u64,
+                cache_write_tokens: r.get::<_, i64>(5)? as u64,
+                api_calls:          r.get::<_, i64>(6)? as u64,
+                estimated_cost_usd: r.get(7)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // ── Gateway routing (P4a) ──────────────────────────────────────────────
+
+    /// Resolve or create the session_id for a given (platform, chat_key) pair.
+    pub fn gateway_get_or_create_session(
+        &self,
+        platform:  &str,
+        chat_key:  &str,
+        model:     &str,
+    ) -> anyhow::Result<String> {
+        let conn = self.conn.lock().unwrap();
+        // Try existing
+        if let Some(sid) = conn.query_row(
+            "SELECT session_id FROM gateway_routing WHERE platform=?1 AND chat_key=?2",
+            params![platform, chat_key],
+            |r| r.get::<_, String>(0),
+        ).optional()? {
+            return Ok(sid);
+        }
+        // Create new
+        let sid = uuid::Uuid::new_v4().to_string();
+        let now = unix_now();
+        conn.execute(
+            "INSERT INTO gateway_routing (platform, chat_key, session_id, model, created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![platform, chat_key, sid, model, now],
+        )?;
+        Ok(sid)
+    }
+
+    pub fn gateway_reset_session(
+        &self,
+        platform: &str,
+        chat_key: &str,
+        model:    &str,
+    ) -> anyhow::Result<String> {
+        let sid = uuid::Uuid::new_v4().to_string();
+        let now = unix_now();
+        self.conn.lock().unwrap().execute(
+            "INSERT OR REPLACE INTO gateway_routing (platform, chat_key, session_id, model, created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![platform, chat_key, sid, model, now],
+        )?;
+        Ok(sid)
+    }
+
+    // ── Cron jobs (P4c) ───────────────────────────────────────────────────
+
+    pub fn cron_add(
+        &self,
+        id:       &str,
+        schedule: &str,
+        prompt:   &str,
+        model:    &str,
+        next_run: f64,
+    ) -> anyhow::Result<()> {
+        let now = unix_now();
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO cron_jobs (id, schedule, prompt, model, enabled, created_at, next_run)
+             VALUES (?1,?2,?3,?4,1,?5,?6)",
+            params![id, schedule, prompt, model, now, next_run],
+        )?;
+        Ok(())
+    }
+
+    pub fn cron_list(&self) -> anyhow::Result<Vec<CronJobRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, schedule, prompt, model, enabled, last_run, next_run
+             FROM cron_jobs ORDER BY next_run ASC"
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CronJobRow {
+                id:       r.get(0)?,
+                schedule: r.get(1)?,
+                prompt:   r.get(2)?,
+                model:    r.get(3)?,
+                enabled:  r.get::<_,i64>(4)? != 0,
+                last_run: r.get(5)?,
+                next_run: r.get(6)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn cron_update_run(&self, id: &str, last_run: f64, next_run: f64) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE cron_jobs SET last_run=?1, next_run=?2 WHERE id=?3",
+            params![last_run, next_run, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn cron_remove(&self, id: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM cron_jobs WHERE id=?1", params![id]
+        )?;
+        Ok(())
+    }
 }
 
 fn unix_now() -> f64 {
@@ -349,6 +688,51 @@ fn unix_now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
+}
+
+// ── New row types ────────────────────────────────────────────────────────────
+
+/// A full-text search result.
+#[derive(Debug, Clone)]
+pub struct SearchResult {
+    pub session_id: String,
+    pub role:       String,
+    pub snippet:    String,
+    pub rank:       f64,
+}
+
+fn row_to_search(r: &rusqlite::Row<'_>) -> rusqlite::Result<SearchResult> {
+    Ok(SearchResult {
+        session_id: r.get(0)?,
+        role:       r.get(1)?,
+        snippet:    r.get(2)?,
+        rank:       r.get(3)?,
+    })
+}
+
+/// Per-model usage for a session.
+#[derive(Debug, Clone)]
+pub struct ModelUsageRow {
+    pub model:              String,
+    pub provider:           String,
+    pub prompt_tokens:      u64,
+    pub completion_tokens:  u64,
+    pub cache_read_tokens:  u64,
+    pub cache_write_tokens: u64,
+    pub api_calls:          u64,
+    pub estimated_cost_usd: f64,
+}
+
+/// A scheduled cron job.
+#[derive(Debug, Clone)]
+pub struct CronJobRow {
+    pub id:       String,
+    pub schedule: String,
+    pub prompt:   String,
+    pub model:    String,
+    pub enabled:  bool,
+    pub last_run: Option<f64>,
+    pub next_run: Option<f64>,
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
