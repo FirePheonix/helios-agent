@@ -53,6 +53,7 @@ aws-sdk-bedrockruntime = "=1.64.0"
 aws-smithy-types       = "=1.6.1"
 # paths / system
 dirs-next = "2.0"
+rustyline  = "14"
 # internal crates
 helios-core    = { path = "crates/helios-core" }
 helios-config  = { path = "crates/helios-config" }

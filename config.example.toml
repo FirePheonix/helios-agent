@@ -1,0 +1,21 @@
+﻿# hermes config — save to ~/.hermes/config.toml
+
+# ── Provider ──────────────────────────────────────────────────────────────
+# Options: openai | anthropic | ollama | openrouter | custom
+provider = "ollama"
+model    = "llama3.2"
+
+# API key (can also set OPENAI_API_KEY / ANTHROPIC_API_KEY env vars)
+api_key  = ""
+
+# Custom base URL (for Ollama, LM Studio, or self-hosted endpoints)
+base_url = "http://localhost:11434"
+
+# ── Agent ─────────────────────────────────────────────────────────────────
+max_iterations = 50
+max_tokens     = 8192
+
+# ── Plugins ───────────────────────────────────────────────────────────────
+# Directory scanned for plugin tool scripts at startup.
+# Leave empty to use the default: ~/.hermes/tools/
+plugin_dir = ""

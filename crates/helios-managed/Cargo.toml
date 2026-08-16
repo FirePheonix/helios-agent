@@ -4,12 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-helios-core   = { workspace = true }
-helios-config = { workspace = true }
-tokio         = { workspace = true }
-async-trait   = { workspace = true }
-serde         = { workspace = true }
-serde_json    = { workspace = true }
-anyhow        = { workspace = true }
-tracing       = { workspace = true }
-uuid          = { workspace = true }
+# Stub crate -- deps will be added as implementation grows
+anyhow  = { workspace = true }
+tracing = { workspace = true }

@@ -202,7 +202,7 @@ fn parse_anthropic_sse(
                                 "input_json_delta" => {
                                     if let Some(frag) = delta["partial_json"].as_str() {
                                         yield Ok(StreamEvent::ToolCallArgsDelta {
-                                            index: v["index"].as_u64().unwrap_or(0) as usize,
+                                            index: tool_index,
                                             fragment: frag.to_owned(),
                                         });
                                     }

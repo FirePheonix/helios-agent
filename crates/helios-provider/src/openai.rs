@@ -241,7 +241,10 @@ fn parse_sse_stream(
 
 #[derive(Default)]
 struct PartialTool {
+    // id and name are yielded inline in ToolCallStart; only arguments need accumulation
+    #[allow(dead_code)]
     id:        String,
+    #[allow(dead_code)]
     name:      String,
     arguments: String,
 }

@@ -18,6 +18,7 @@ use helios_core::{ChatRequest, Provider, StreamEvent, TokenUsage};
 
 pub struct BedrockProvider {
     client: Client,
+    #[allow(dead_code)] // retained for display/logging use in future
     region: String,
 }
 
