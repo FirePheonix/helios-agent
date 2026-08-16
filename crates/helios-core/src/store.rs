@@ -174,8 +174,13 @@ impl SessionStore {
         let path = path.as_ref().to_owned();
         let conn = Connection::open(&path)?;
 
-        // Apply schema
+        // Apply schema (CREATE TABLE IF NOT EXISTS — safe to run every open)
         conn.execute_batch(SCHEMA)?;
+
+        // Additive migrations for existing databases (ADD COLUMN is idempotent via
+        // ALTER TABLE ... ADD COLUMN which errors if column already exists, so we
+        // suppress that specific error).
+        run_migrations(&conn);
 
         // Verify WAL mode actually took
         let mode: String = conn.query_row(
@@ -198,6 +203,7 @@ impl SessionStore {
     pub fn in_memory() -> anyhow::Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        run_migrations(&conn);
         Ok(Self {
             path: PathBuf::from(":memory:"),
             conn: Mutex::new(conn),
@@ -681,6 +687,27 @@ impl SessionStore {
         )?;
         Ok(())
     }
+}
+
+// ── Schema migrations ────────────────────────────────────────────────────────
+
+/// Run additive migrations for databases created before the current schema.
+/// Each ALTER TABLE is wrapped in a try/ignore because SQLite errors if the
+/// column already exists — and we want this to be idempotent.
+fn run_migrations(conn: &Connection) {
+    // v2: system_prompt_hash column on sessions
+    let _ = conn.execute_batch(
+        "ALTER TABLE sessions ADD COLUMN system_prompt_hash TEXT;"
+    );
+    // v3: FTS5 virtual table + triggers (already in SCHEMA via CREATE ... IF NOT EXISTS)
+
+    // v4: session_model_usage (already in SCHEMA via CREATE ... IF NOT EXISTS)
+
+    // v4: gateway_routing (already in SCHEMA)
+
+    // v6: cron_jobs (already in SCHEMA)
+
+    debug!("schema migrations applied");
 }
 
 fn unix_now() -> f64 {

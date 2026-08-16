@@ -194,7 +194,7 @@ async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
     // Print summary
     println!(" Active modules:");
     let m = &cfg.modules;
-    let tick = |on: bool| if on { "\x1b[32m[ok]\x1b[0m" } else { "\x1b[2m�-\x1b[0m" };
+    let tick = |on: bool| if on { "\x1b[32m[on] \x1b[0m" } else { "\x1b[2m[off]\x1b[0m" };
     println!("  {} tools    {} memory   {} skills", tick(m.tools), tick(m.memory), tick(m.skills));
     println!("  {} mcp      {} cron     {} gateway", tick(m.mcp), tick(m.cron), tick(m.gateway));
     println!();
@@ -206,29 +206,37 @@ async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
 fn print_event(event: &AgentEvent) {
     match event {
         AgentEvent::TextDelta { text } => {
+            // Model output → stdout (clean, scriptable)
             print!("{text}");
             let _ = io::stdout().flush();
         }
         AgentEvent::Thinking { text } => {
-            print!("\x1b[2m{text}\x1b[0m");
-            let _ = io::stdout().flush();
+            // Thinking → stderr (display-only, not content)
+            eprint!("\x1b[2m{text}\x1b[0m");
+            let _ = io::stderr().flush();
         }
         AgentEvent::ToolStart { name, args } => {
+            // Tool status → stderr
             let preview: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
             let short = serde_json::to_string(&preview).unwrap_or_default();
             let short = if short.len() > 80 { &short[..80] } else { &short };
-            println!("\n\x1b[33m[tool] {name}\x1b[0m {short}");
+            eprintln!("\n\x1b[33m[tool] {name}\x1b[0m {short}");
         }
         AgentEvent::ToolDone { name, result_len } => {
-            println!("\x1b[2m       → {name} done ({result_len} chars)\x1b[0m");
+            // Tool status → stderr
+            eprintln!("\x1b[2m       -> {name} done ({result_len} chars)\x1b[0m");
         }
         AgentEvent::TurnComplete { iteration, usage } => {
+            // Iteration counter → stderr (never mixed into stdout answer)
             if let Some(u) = usage {
-                print!("\x1b[2m [iter {iteration} | in:{} out:{}]\x1b[0m",
+                eprintln!("\x1b[2m [iter {iteration} | in:{} out:{}]\x1b[0m",
                        u.prompt_tokens, u.completion_tokens);
             }
         }
-        AgentEvent::Done { .. } => { println!(); }
+        AgentEvent::Done { .. } => {
+            // Ensure stdout ends with a newline after streaming text
+            println!();
+        }
         AgentEvent::Error { message } => {
             eprintln!("\x1b[31merror: {message}\x1b[0m");
         }
@@ -289,7 +297,9 @@ async fn build_system_prompt(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Logs → stderr so stdout is clean for scripting / one-shot capture
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_env("HELIOS_LOG")
                 .add_directive("helios=info".parse().unwrap())
@@ -485,7 +495,7 @@ async fn main() -> anyhow::Result<()> {
             .and_then(|h| store.load_system_prompt(h).ok().flatten())
             .or(row.system_prompt)
             .unwrap_or_else(|| system_prompt.clone());
-        println!("Resuming session {} ({} messages)", sid, messages.len());
+        eprintln!("Resuming session {} ({} messages)", sid, messages.len());
         Session {
             id:            sid.clone(),
             messages,
@@ -522,9 +532,9 @@ async fn main() -> anyhow::Result<()> {
 
     // ── Interactive REPL ───────────────────────────────────────────────────
     let mods = active_modules_str(&cfg.modules);
-    println!("helios  model: {}  provider: {}  modules: {}",
+    eprintln!("helios  model: {}  provider: {}  modules: {}",
              agent.config.model, provider_name, mods);
-    println!("Type your message. /exit to quit. /sessions to list.\n");
+    eprintln!("Type your message. /exit to quit. /sessions to list.\n");
 
     let mut rl = DefaultEditor::new()?;
     loop {
@@ -571,8 +581,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    println!("\nSession: {}", session.id);
-    println!("Tokens:  in={} out={}", session.input_tokens, session.output_tokens);
+    eprintln!("\nSession: {}", session.id);
+    eprintln!("Tokens:  in={} out={}", session.input_tokens, session.output_tokens);
 
     maybe_run_background(&cfg, &session, agent.provider.clone(), &model).await;
     Ok(())
