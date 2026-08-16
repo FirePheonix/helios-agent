@@ -45,6 +45,13 @@ impl OpenAIConfig {
             name:     "openrouter".into(),
         }
     }
+    pub fn groq(api_key: impl Into<String>) -> Self {
+        Self {
+            base_url: "https://api.groq.com/openai".into(),
+            api_key:  api_key.into(),
+            name:     "groq".into(),
+        }
+    }
     pub fn custom(name: impl Into<String>, base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
         Self { name: name.into(), base_url: base_url.into(), api_key: api_key.into() }
     }

@@ -1,37 +1,26 @@
-//! helios-gateway — platform adapter layer for the Helios agent.
-//!
-//! # Status: stub
+//! helios-gateway — platform adapter layer.
 //!
 //! The gateway connects the agent to external messaging platforms.
-//! Each platform adapter implements the [`Platform`] trait, which
-//! receives messages and routes them into the agent loop.
+//! Each platform implements the [`Platform`] trait.
 //!
-//! # Planned platforms
+//! # Currently implemented
 //!
-//! - CLI (already in helios-cli, will be unified here)
-//! - Telegram
-//! - Discord
-//! - Slack
-//! - WhatsApp
-//! - Custom WebSocket server (for web dashboard)
+//! - [`telegram::TelegramAdapter`] — Telegram Bot API (long-polling)
 //!
-//! # Planned API
+//! # Architecture
 //!
-//! ```ignore
-//! #[async_trait]
-//! pub trait Platform: Send + Sync {
-//!     fn name(&self) -> &str;
-//!     async fn run(&self, agent: Arc<Mutex<Agent>>) -> anyhow::Result<()>;
-//! }
+//! ```text
+//! helios-cli
+//!   └── Gateway::run(platform, agent_factory)
+//!         └── Platform::run(agent_factory)
+//!               ├── receive message from platform
+//!               ├── route to session via gateway_routing table
+//!               ├── call agent.run()
+//!               └── send response back to platform
 //! ```
 
-/// Placeholder — will become the platform adapter trait + runtime.
-pub struct Gateway;
+pub mod platform;
+pub mod telegram;
 
-impl Gateway {
-    pub fn new() -> Self { Self }
-}
-
-impl Default for Gateway {
-    fn default() -> Self { Self::new() }
-}
+pub use platform::Platform;
+pub use telegram::TelegramAdapter;

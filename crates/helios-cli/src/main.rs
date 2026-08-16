@@ -23,7 +23,7 @@ use helios_core::{
 };
 use helios_config::{Config, ModuleConfig, helios_home};
 use helios_tools::GuardrailPolicy;
-use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, openai::OpenAIConfig};
+use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, GeminiProvider, openai::OpenAIConfig};
 use helios_tools::{
     TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, SessionSearchTool,
     GuardrailChecker, GuardrailDecision,
@@ -73,6 +73,8 @@ fn detect_provider(cfg: &Config) -> String {
     if var("ANTHROPIC_API_KEY").is_ok()     { return "anthropic".into(); }
     if var("OPENAI_API_KEY").is_ok()        { return "openai".into(); }
     if var("OPENROUTER_API_KEY").is_ok()    { return "openrouter".into(); }
+    if var("GEMINI_API_KEY").is_ok()        { return "gemini".into(); }
+    if var("GROQ_API_KEY").is_ok()          { return "groq".into(); }
     if !cfg.effective_base_url().is_empty() { return "custom".into(); }
     let home = dirs_next::home_dir().unwrap_or_default();
     if home.join(".aws").join("credentials").exists() { return "bedrock".into(); }
@@ -85,6 +87,8 @@ fn default_model(provider: &str) -> &'static str {
         "bedrock"    => "us.anthropic.claude-haiku-4-5-20251001-v1:0",
         "openai"     => "gpt-4o",
         "openrouter" => "openai/gpt-4o",
+        "gemini"     => "gemini-2.5-flash",
+        "groq"       => "llama-3.3-70b-versatile",
         _            => "llama3.2",
     }
 }
@@ -100,6 +104,8 @@ async fn build_provider(
             let region = if base_url.is_empty() { "us-east-1".into() } else { base_url };
             Arc::new(BedrockProvider::new(region).await?)
         }
+        "gemini" => Arc::new(GeminiProvider::new(api_key)),
+        "groq"   => Arc::new(OpenAIProvider::new(OpenAIConfig::groq(api_key))),
         "ollama" => {
             let url = if base_url.is_empty() { "http://localhost:11434".into() } else { base_url };
             Arc::new(OpenAIProvider::new(OpenAIConfig::ollama(url)))
