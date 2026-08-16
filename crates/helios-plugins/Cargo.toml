@@ -1,0 +1,19 @@
+[package]
+name        = "helios-plugins"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+helios-core   = { workspace = true }
+helios-config = { workspace = true }
+tokio         = { workspace = true }
+serde         = { workspace = true }
+serde_json    = { workspace = true }
+toml          = { workspace = true }
+anyhow        = { workspace = true }
+tracing       = { workspace = true }
+reqwest       = { workspace = true }
+sha2          = { workspace = true }
+hex           = { workspace = true }
+dirs-next     = { workspace = true }
+chrono        = { workspace = true }

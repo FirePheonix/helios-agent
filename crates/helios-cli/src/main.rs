@@ -37,6 +37,7 @@ use helios_tools::{
 };
 use helios_mcp::discover_subprocess_tools;
 use helios_managed::{DelegateTaskTool, IterationBudget};
+use helios_plugins::{PluginInstaller, PluginRegistry, BUILTIN_CATALOG};
 
 // ── Args ───────────────────────────────────────────────────────────────────
 
@@ -52,6 +53,8 @@ struct Args {
     gateway:  Option<String>,
     /// `Some(["add", "0 8 * * *", "prompt"])` / `Some(["list"])` / etc.
     cron:     Option<Vec<String>>,
+    /// `Some(["install", "telegram"])` / `Some(["list"])` / `Some(["remove", "x"])`
+    plugins:  Option<Vec<String>>,
 }
 
 fn parse_args() -> Args {
@@ -59,7 +62,7 @@ fn parse_args() -> Args {
     let mut a = Args {
         model: None, provider: None, resume: None,
         oneshot: None, list: false, install: false, yolo: false,
-        gateway: None, cron: None,
+        gateway: None, cron: None, plugins: None,
     };
     let mut i = 0;
     while i < raw.len() {
@@ -69,6 +72,13 @@ fn parse_args() -> Args {
             "-r" | "--resume"   => { i += 1; a.resume   = raw.get(i).cloned(); }
             "--list" | "-l"     => a.list    = true,
             "install"           => a.install = true,
+            "--plugin"          => {
+                // helios install --plugin <name>  OR  helios --plugin <name>
+                // Treat as: helios plugins install <name>
+                let name = raw.get(i + 1).cloned().unwrap_or_default();
+                a.plugins = Some(vec!["install".into(), name]);
+                break;
+            }
             "--yolo"            => a.yolo    = true,
             "gateway" => {
                 // helios gateway <platform>
@@ -78,6 +88,11 @@ fn parse_args() -> Args {
             "cron" => {
                 // helios cron <subcommand> [args...]
                 a.cron = Some(raw[i + 1..].to_vec());
+                break;
+            }
+            "plugins" | "plugin" => {
+                // helios plugins list | install <name> | remove <name>
+                a.plugins = Some(raw[i + 1..].to_vec());
                 break;
             }
             s if !s.starts_with('-') => {
@@ -234,7 +249,12 @@ async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
     }
     if cfg.modules.gateway {
         println!("\x1b[36m Note: set TELEGRAM_BOT_TOKEN and run 'helios gateway telegram'.\x1b[0m");
+        println!("\x1b[36m       For other platforms: helios plugins list\x1b[0m");
     }
+    println!();
+    println!(" Plugin manager:");
+    println!("  \x1b[2mhelios plugins list              — see available plugins\x1b[0m");
+    println!("  \x1b[2mhelios install --plugin telegram  — install a plugin\x1b[0m");
     println!();
 
     // Print summary
@@ -375,6 +395,11 @@ async fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(db_path.parent().unwrap())?;
         let store = Arc::new(SessionStore::open(&db_path)?);
         return run_cron_command(cron_args, &store);
+    }
+
+    // ── helios plugins <subcommand> / helios install --plugin <name> ───────
+    if let Some(ref plugin_args) = args.plugins {
+        return run_plugins_command(plugin_args).await;
     }
 
     // ── Provider ──────────────────────────────────────────────────────────
@@ -1400,6 +1425,99 @@ fn run_cron_command(args: &[String], store: &helios_core::SessionStore) -> anyho
             println!("  Examples:");
             println!("    helios cron add \"0 8 * * *\"  \"Summarise my tasks for today\"");
             println!("    helios cron add \"*/30 * * * *\" \"Check service health\"");
+        }
+    }
+    Ok(())
+}
+
+// ── Plugin subcommand handler ───────────────────────────────────────────────
+
+/// Handle `helios plugins <subcommand>` and `helios install --plugin <name>`.
+async fn run_plugins_command(args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+
+    match sub {
+        "list" | "ls" => {
+            let registry = PluginRegistry::new();
+            let installed = registry.list_installed();
+            let installed_names: std::collections::HashSet<&str> =
+                installed.iter().map(|p| p.manifest.name.as_str()).collect();
+
+            println!("\n\x1b[1mAvailable plugins\x1b[0m\n");
+            println!("  {:<20}  {:<12}  {:<10}  {}",
+                "Name", "Type", "Status", "Description");
+            println!("  {}", "-".repeat(72));
+
+            for entry in BUILTIN_CATALOG {
+                let status = if installed_names.contains(entry.name) {
+                    "\x1b[32minstalled\x1b[0m"
+                } else {
+                    "\x1b[2mavailable\x1b[0m"
+                };
+                let type_str = format!("{:?}", entry.plugin_type).to_lowercase();
+                println!("  \x1b[96m{:<20}\x1b[0m  {:<12}  {:<10}  {}",
+                    entry.name, type_str, status,
+                    &entry.description[..entry.description.len().min(50)]);
+            }
+
+            if !installed.is_empty() {
+                println!("\n\x1b[1mInstalled plugins\x1b[0m  ({} total)\n", installed.len());
+                for p in &installed {
+                    println!("  \x1b[92m{:<22}\x1b[0m  v{}  — {}",
+                        p.manifest.name, p.manifest.version, p.manifest.description);
+                }
+            }
+
+            println!("\n  \x1b[2mhelios install --plugin <name>  to install\x1b[0m");
+            println!("  \x1b[2mhelios plugins remove <name>    to uninstall\x1b[0m\n");
+        }
+
+        "install" => {
+            let name = args.get(1)
+                .ok_or_else(|| anyhow::anyhow!("Usage: helios plugins install <name>"))?;
+
+            println!("\n\x1b[1mInstalling plugin: {name}\x1b[0m");
+
+            let installer = PluginInstaller::new();
+            let installed = installer.install(name).await?;
+
+            println!("\x1b[32m  Installed: {} v{}\x1b[0m", installed.manifest.name, installed.manifest.version);
+            println!("  Location: {}", installed.install_dir);
+
+            if !installed.manifest.required_env.is_empty() {
+                println!("\n  \x1b[33mRequired environment variables:\x1b[0m");
+                for env in &installed.manifest.required_env {
+                    let val = std::env::var(env).map(|_| "\x1b[32mset\x1b[0m".to_owned())
+                        .unwrap_or_else(|_| "\x1b[31mnot set\x1b[0m".to_owned());
+                    println!("    {} — {}", env, val);
+                }
+            }
+
+            if !installed.manifest.post_install.is_empty() {
+                println!("\n  \x1b[36mUsage:\x1b[0m  {}", installed.manifest.post_install);
+            }
+            println!();
+        }
+
+        "remove" | "uninstall" | "rm" => {
+            let name = args.get(1)
+                .ok_or_else(|| anyhow::anyhow!("Usage: helios plugins remove <name>"))?;
+
+            let installer = PluginInstaller::new();
+            installer.remove(name)?;
+            println!("  Plugin '{name}' removed.");
+        }
+
+        "help" | _ => {
+            println!("\nhelios plugins — plugin manager\n");
+            println!("  helios plugins list                  list available and installed plugins");
+            println!("  helios install --plugin <name>       install a plugin");
+            println!("  helios plugins remove <name>         remove an installed plugin\n");
+            println!("  Available plugin types:");
+            println!("    platform  — gateway adapters (telegram, discord, slack, whatsapp)");
+            println!("    memory    — memory backends (mem0, ...)");
+            println!("    tool      — MCP tool scripts (brave-search, github, ...)");
+            println!("    skill     — SKILL.md skill files\n");
         }
     }
     Ok(())

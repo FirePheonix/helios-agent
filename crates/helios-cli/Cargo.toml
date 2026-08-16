@@ -18,6 +18,7 @@ helios-skills  = { workspace = true }
 helios-cron    = { workspace = true }
 helios-gateway = { workspace = true }
 helios-managed = { workspace = true }
+helios-plugins = { workspace = true }
 tokio          = { workspace = true }
 async-trait    = { workspace = true }
 serde          = { workspace = true }

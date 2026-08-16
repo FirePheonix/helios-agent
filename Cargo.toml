@@ -11,6 +11,7 @@ members  = [
     "crates/helios-cron",
     "crates/helios-gateway",
     "crates/helios-managed",
+    "crates/helios-plugins",
     "crates/helios-cli",
 ]
 
@@ -66,3 +67,4 @@ helios-skills  = { path = "crates/helios-skills" }
 helios-cron    = { path = "crates/helios-cron" }
 helios-gateway = { path = "crates/helios-gateway" }
 helios-managed = { path = "crates/helios-managed" }
+helios-plugins = { path = "crates/helios-plugins" }

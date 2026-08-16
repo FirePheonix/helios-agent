@@ -1102,6 +1102,7 @@ dependencies = [
  "helios-managed",
  "helios-mcp",
  "helios-memory",
+ "helios-plugins",
  "helios-provider",
  "helios-skills",
  "helios-tools",
@@ -1218,6 +1219,25 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "helios-plugins"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs-next",
+ "helios-config",
+ "helios-core",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "toml",
  "tracing",
 ]
 
