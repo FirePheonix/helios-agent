@@ -100,6 +100,9 @@ fn detect_provider(cfg: &Config) -> String {
     if var("OPENROUTER_API_KEY").is_ok()    { return "openrouter".into(); }
     if var("GEMINI_API_KEY").is_ok()        { return "gemini".into(); }
     if var("GROQ_API_KEY").is_ok()          { return "groq".into(); }
+    if var("DEEPSEEK_API_KEY").is_ok()      { return "deepseek".into(); }
+    if var("XAI_API_KEY").is_ok()           { return "xai".into(); }
+    if var("AZURE_OPENAI_API_KEY").is_ok()  { return "azure".into(); }
     if !cfg.effective_base_url().is_empty() { return "custom".into(); }
     let home = dirs_next::home_dir().unwrap_or_default();
     if home.join(".aws").join("credentials").exists() { return "bedrock".into(); }
@@ -114,6 +117,9 @@ fn default_model(provider: &str) -> &'static str {
         "openrouter" => "openai/gpt-4o",
         "gemini"     => "gemini-2.5-flash",
         "groq"       => "llama-3.3-70b-versatile",
+        "deepseek"   => "deepseek-chat",
+        "xai"        => "grok-3-latest",
+        "azure"      => "gpt-4o",
         _            => "llama3.2",
     }
 }
@@ -132,7 +138,18 @@ async fn build_provider(
             Arc::new(BedrockProvider::new(region).await?)
         }
         "gemini" => Arc::new(GeminiProvider::new(api_key)),
-        "groq"   => Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::groq(api_key), timeout)),
+        "groq"       => Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::groq(api_key), timeout)),
+        "deepseek"   => Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::deepseek(api_key), timeout)),
+        "xai"        => Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::xai(api_key), timeout)),
+        "azure"      => {
+            let key = if api_key.is_empty() {
+                std::env::var("AZURE_OPENAI_API_KEY").unwrap_or_default()
+            } else { api_key };
+            let endpoint = if base_url.is_empty() {
+                std::env::var("AZURE_OPENAI_ENDPOINT").unwrap_or_default()
+            } else { base_url };
+            Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::azure(key, endpoint), timeout))
+        }
         "ollama" => {
             let url = if base_url.is_empty() { "http://localhost:11434".into() } else { base_url };
             Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::ollama(url), timeout))

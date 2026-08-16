@@ -318,8 +318,10 @@ impl Config {
 
     pub fn effective_api_key(&self) -> String {
         for var in &[
-            "HELIOS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
-            "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY",
+            "HELIOS_API_KEY",
+            "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",    "GROQ_API_KEY",   "DEEPSEEK_API_KEY",
+            "XAI_API_KEY",       "AZURE_OPENAI_API_KEY",
         ] {
             if let Ok(k) = std::env::var(var) { return k; }
         }

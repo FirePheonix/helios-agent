@@ -52,6 +52,36 @@ impl OpenAIConfig {
             name:     "groq".into(),
         }
     }
+
+    /// DeepSeek — OpenAI-compatible, specialized for code + reasoning (R1).
+    pub fn deepseek(api_key: impl Into<String>) -> Self {
+        Self {
+            base_url: "https://api.deepseek.com".into(),
+            api_key:  api_key.into(),
+            name:     "deepseek".into(),
+        }
+    }
+
+    /// xAI / Grok — OpenAI-compatible.
+    pub fn xai(api_key: impl Into<String>) -> Self {
+        Self {
+            base_url: "https://api.x.ai/v1".into(),
+            api_key:  api_key.into(),
+            name:     "xai".into(),
+        }
+    }
+
+    /// Azure OpenAI — requires deployment ID in the model field.
+    /// `base_url` should be the Azure endpoint without the deployment path,
+    /// e.g. `https://<resource>.openai.azure.com/openai/deployments`.
+    pub fn azure(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key:  api_key.into(),
+            name:     "azure".into(),
+        }
+    }
+
     pub fn custom(name: impl Into<String>, base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
         Self { name: name.into(), base_url: base_url.into(), api_key: api_key.into() }
     }
@@ -93,7 +123,20 @@ impl Provider for OpenAIProvider {
         &self,
         req: ChatRequest,
     ) -> anyhow::Result<Pin<Box<dyn Stream<Item = anyhow::Result<StreamEvent>> + Send>>> {
-        let url = format!("{}/v1/chat/completions", self.config.base_url.trim_end_matches('/'));
+        // Azure OpenAI uses a deployment-scoped URL with api-version query param.
+        // URL format: <endpoint>/<model>/chat/completions?api-version=2024-10-21
+        let url = if self.config.name == "azure" {
+            format!(
+                "{}/{}/chat/completions?api-version=2024-10-21",
+                self.config.base_url.trim_end_matches('/'),
+                req.model,
+            )
+        } else if self.config.name == "xai" {
+            // xAI base_url already includes /v1
+            format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'))
+        } else {
+            format!("{}/v1/chat/completions", self.config.base_url.trim_end_matches('/'))
+        };
 
         let mut body = serde_json::json!({
             "model":      req.model,
@@ -110,9 +153,16 @@ impl Provider for OpenAIProvider {
 
         debug!("POST {} model={}", url, req.model);
 
-        let response = self.client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", self.config.api_key))
+        let mut req_builder = self.client.post(&url);
+
+        // Azure uses api-key header; all others use Authorization: Bearer
+        if self.config.name == "azure" {
+            req_builder = req_builder.header("api-key", &self.config.api_key);
+        } else {
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", self.config.api_key));
+        }
+
+        let response = req_builder
             .header("Content-Type", "application/json")
             .json(&body)
             .send()
