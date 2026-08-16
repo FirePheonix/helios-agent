@@ -27,8 +27,10 @@ use crate::compress::{CompressionConfig, Compressor, maybe_compress};
 use crate::provider::Provider;
 use crate::recover::{
     RecoveryConfig, classify_error, sleep_backoff, should_retry,
-    is_empty_response, is_dropped_tool_call, user_facing_error,
+    is_empty_response, is_dropped_tool_call, is_output_cap_reached,
+    user_facing_error,
     EMPTY_RESPONSE_NUDGE, DROPPED_TOOLCALL_NUDGE, CONTINUATION_NUDGE,
+    LENGTH_CONTINUATION_NUDGE,
     FailoverReason,
 };
 use crate::sanitize::sanitize_messages;
@@ -233,6 +235,13 @@ impl Agent {
                     Err(e) => {
                         let reason = classify_error(&e);
 
+                        // Permanent errors (auth, billing, content policy) — surface immediately
+                        if reason.is_permanent() {
+                            let friendly = user_facing_error(&e, &reason, 0);
+                            on_event(AgentEvent::Error { message: friendly });
+                            return Err(e);
+                        }
+
                         // Context exceeded → fire compression if available, else fail
                         if reason == FailoverReason::ContextExceeded {
                             if let Some(ref compressor) = self.compressor {
@@ -351,6 +360,22 @@ impl Agent {
                 // Exhausted nudges — surface as done with empty text
                 on_event(AgentEvent::Done { text: String::new() });
                 break;
+            }
+
+            // ── Output cap continuation ────────────────────────────────────
+            // Model hit max_tokens — append the partial response and inject a
+            // continuation nudge so the agent resumes naturally.
+            if is_output_cap_reached(&turn.finish_reason) && !turn.text.is_empty() {
+                if nudge_count < self.config.recovery.max_nudge_retries {
+                    warn!("output cap reached — injecting length continuation nudge");
+                    nudge_count += 1;
+                    // Keep the partial text as an assistant message
+                    session.messages.push(Message::assistant(&turn.text, None));
+                    session.messages.push(Message::user(LENGTH_CONTINUATION_NUDGE));
+                    final_text.push_str(&turn.text);
+                    iterations -= 1;
+                    continue;
+                }
             }
 
             // ── Dropped tool call nudge ───────────────────────────────────
