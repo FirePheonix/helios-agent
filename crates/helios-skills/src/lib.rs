@@ -51,5 +51,5 @@ pub mod review;
 pub use skill::{Skill, SkillFrontMatter};
 pub use loader::SkillLoader;
 pub use curator::Curator;
-pub use tool::SkillWriteTool;
+pub use tool::{SkillWriteTool, write_skill_file};
 pub use review::{BackgroundReviewer, build_transcript};

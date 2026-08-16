@@ -18,7 +18,7 @@
 
 use tracing::{info, warn};
 use crate::skill::Skill;
-use crate::tool::SkillWriteTool;
+use crate::tool::write_skill_file;
 use crate::curator::UsageMap;
 use helios_config::helios_home;
 
@@ -148,7 +148,6 @@ impl BackgroundReviewer {
                 let skills_dir = helios_home().join("skills");
                 let existing_path = skills_dir.join(format!("{}.md", name.replace(' ', "-").to_lowercase()));
                 let version = if existing_path.exists() {
-                    // Read existing version and increment
                     tokio::fs::read_to_string(&existing_path).await
                         .ok()
                         .and_then(|c| Skill::parse(&c, existing_path.clone()).ok())
@@ -158,23 +157,17 @@ impl BackgroundReviewer {
                     1
                 };
 
-                // Build the args for skill_write
-                let tags_json: Vec<serde_json::Value> = skill.meta.tags.iter()
-                    .map(|t| serde_json::Value::String(t.clone()))
-                    .collect();
-
-                let args = serde_json::json!({
-                    "name":        name,
-                    "description": skill.meta.description,
-                    "tags":        tags_json,
-                    "body":        skill.body,
-                    "version":     version,
-                });
-
-                match SkillWriteTool::run(&args).await {
+                // Write the file directly — bypasses SkillWriteTool to avoid
+                // double-wrapping the front-matter
+                match write_skill_file(
+                    &name,
+                    &skill.meta.description,
+                    &skill.meta.tags,
+                    &skill.body,
+                    version as u64,
+                ).await {
                     Ok(_) => {
                         info!("background review: wrote skill '{}'", name);
-                        // Record usage
                         let mut usage = UsageMap::load();
                         usage.record_use(&name);
                         let _ = usage.save();
