@@ -54,6 +54,7 @@ aws-smithy-types       = "=1.6.1"
 # paths / system
 dirs-next = "2.0"
 rustyline  = "14"
+glob       = "0.3"
 # internal crates
 helios-core    = { path = "crates/helios-core" }
 helios-config  = { path = "crates/helios-config" }

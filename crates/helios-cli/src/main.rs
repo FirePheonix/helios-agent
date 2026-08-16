@@ -31,6 +31,7 @@ use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, Gemini
 use helios_provider::request_timeout as model_request_timeout;
 use helios_tools::{
     TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, SessionSearchTool,
+    ListFilesTool, DeleteFileTool, MoveFileTool, MakeDirTool, GlobTool,
     ListProcessesTool, KillProcessTool, ProcessRegistry,
     GuardrailChecker, GuardrailDecision,
 };
@@ -394,6 +395,11 @@ async fn main() -> anyhow::Result<()> {
         tools.register(KillProcessTool  { registry: proc_registry });
         tools.register(ReadFileTool::default());
         tools.register(WriteFileTool::default());
+        tools.register(ListFilesTool::default());
+        tools.register(DeleteFileTool::default());
+        tools.register(MoveFileTool::default());
+        tools.register(MakeDirTool::default());
+        tools.register(GlobTool::default());
         tools.register(WebSearchTool::default());
     }
 
