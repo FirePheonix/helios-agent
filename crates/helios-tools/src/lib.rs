@@ -9,7 +9,7 @@ pub mod process_registry;
 
 pub use terminal::{TerminalTool, ListProcessesTool, KillProcessTool};
 pub use file::{ReadFileTool, WriteFileTool, ListFilesTool, DeleteFileTool, MoveFileTool, MakeDirTool, GlobTool};
-pub use web::WebSearchTool;
+pub use web::{WebSearchTool, WebFetchTool};
 pub use search::SessionSearchTool;
 pub use guardrail::{GuardrailChecker, GuardrailDecision, GuardrailPolicy, detect_dangerous};
 pub use process_registry::ProcessRegistry;
@@ -28,4 +28,5 @@ pub fn register_all(router: &mut helios_core::ToolRouter, registry: &ProcessRegi
     router.register(MakeDirTool::default());
     router.register(GlobTool::default());
     router.register(WebSearchTool::default());
+    router.register(WebFetchTool::default());
 }

@@ -30,7 +30,7 @@ use helios_tools::GuardrailPolicy;
 use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, GeminiProvider, openai::OpenAIConfig};
 use helios_provider::request_timeout as model_request_timeout;
 use helios_tools::{
-    TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, SessionSearchTool,
+    TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, WebFetchTool, SessionSearchTool,
     ListFilesTool, DeleteFileTool, MoveFileTool, MakeDirTool, GlobTool,
     ListProcessesTool, KillProcessTool, ProcessRegistry,
     GuardrailChecker, GuardrailDecision,
@@ -418,6 +418,7 @@ async fn main() -> anyhow::Result<()> {
         tools.register(MakeDirTool::default());
         tools.register(GlobTool::default());
         tools.register(WebSearchTool::default());
+        tools.register(WebFetchTool::default());
     }
 
     // MCP / subprocess plugin tools
