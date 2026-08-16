@@ -1,5 +1,18 @@
 ﻿# helios-agent
 
+<div align="center">
+
+![Rust](https://img.shields.io/badge/Rust-CE422B?style=for-the-badge&logo=rust&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
+![AWS](https://img.shields.io/badge/AWS_Bedrock-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white)
+![Anthropic](https://img.shields.io/badge/Anthropic-191919?style=for-the-badge&logo=anthropic&logoColor=white)
+![OpenAI](https://img.shields.io/badge/OpenAI-412991?style=for-the-badge&logo=openai&logoColor=white)
+![Google Gemini](https://img.shields.io/badge/Gemini-4285F4?style=for-the-badge&logo=google&logoColor=white)
+![Tokio](https://img.shields.io/badge/Tokio-async-ECD53F?style=for-the-badge&logo=rust&logoColor=black)
+![MIT](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
+
+</div>
+
 A modular, self-improving AI agent in Rust. Fast, single-binary, and extensible.
 
 ---
