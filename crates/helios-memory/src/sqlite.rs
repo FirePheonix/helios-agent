@@ -147,3 +147,97 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
         stored_at: row.get(3)?,
     })
 }
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemoryQuery;
+
+    fn mem() -> SqliteMemory {
+        SqliteMemory::in_memory().expect("in-memory sqlite memory")
+    }
+
+    fn entry(key: &str, content: &str, tag: Option<&str>) -> MemoryEntry {
+        MemoryEntry {
+            key:       key.into(),
+            content:   content.into(),
+            tag:       tag.map(str::to_owned),
+            stored_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn store_and_recall() {
+        let m = mem();
+        m.store(entry("user/lang", "Rust", Some("preference"))).await.unwrap();
+        let got = m.get("user/lang").await.unwrap().expect("should exist");
+        assert_eq!(got.content, "Rust");
+        assert_eq!(got.tag.as_deref(), Some("preference"));
+    }
+
+    #[tokio::test]
+    async fn get_missing_returns_none() {
+        let m = mem();
+        let got = m.get("nonexistent").await.unwrap();
+        assert!(got.is_none());
+    }
+
+    #[tokio::test]
+    async fn store_overwrites_existing() {
+        let m = mem();
+        m.store(entry("k", "v1", None)).await.unwrap();
+        m.store(entry("k", "v2", None)).await.unwrap();
+        let got = m.get("k").await.unwrap().unwrap();
+        assert_eq!(got.content, "v2");
+    }
+
+    #[tokio::test]
+    async fn search_all_returns_entries() {
+        let m = mem();
+        m.store(entry("a", "alpha", None)).await.unwrap();
+        m.store(entry("b", "beta",  None)).await.unwrap();
+        let results = m.search(MemoryQuery::all(10)).await.unwrap();
+        assert_eq!(results.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn search_by_tag() {
+        let m = mem();
+        m.store(entry("x", "foo", Some("fact"))).await.unwrap();
+        m.store(entry("y", "bar", Some("pref"))).await.unwrap();
+        let results = m.search(MemoryQuery {
+            tag:     Some("fact".into()),
+            limit:   10,
+            ..Default::default()
+        }).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].key, "x");
+    }
+
+    #[tokio::test]
+    async fn delete_removes_entry() {
+        let m = mem();
+        m.store(entry("del", "gone", None)).await.unwrap();
+        m.delete("del").await.unwrap();
+        let got = m.get("del").await.unwrap();
+        assert!(got.is_none());
+    }
+
+    #[tokio::test]
+    async fn system_prompt_block_empty_when_no_memories() {
+        let m = mem();
+        let block = m.system_prompt_block().await;
+        assert!(block.is_empty());
+    }
+
+    #[tokio::test]
+    async fn system_prompt_block_lists_memories() {
+        let m = mem();
+        m.store(entry("lang", "Rust", Some("pref"))).await.unwrap();
+        let block = m.system_prompt_block().await;
+        assert!(block.contains("lang"));
+        assert!(block.contains("Rust"));
+    }
+}

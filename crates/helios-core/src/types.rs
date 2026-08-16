@@ -272,3 +272,93 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     pub stream:     bool,
 }
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_to_wire_strips_internal_fields() {
+        let mut msg = Message::assistant("hello", None);
+        msg.reasoning  = Some("internal thought".into());
+        msg.api_content = Some("override".into());
+        msg.ephemeral   = true;
+
+        let wire = msg.to_wire();
+        assert_eq!(wire["role"], "assistant");
+        // api_content override is applied
+        assert_eq!(wire["content"], "override");
+        // storage-only fields are absent
+        assert!(wire.get("reasoning").is_none() || wire["reasoning"].is_null());
+        assert!(wire.get("ephemeral").is_none() || wire["ephemeral"].is_null());
+    }
+
+    #[test]
+    fn tool_result_message_fields() {
+        let msg = Message::tool_result("call_abc", "terminal", r#"{"exit_code":0}"#);
+        assert_eq!(msg.role, Role::Tool);
+        assert_eq!(msg.tool_call_id.as_deref(), Some("call_abc"));
+        assert_eq!(msg.name.as_deref(), Some("terminal"));
+        assert_eq!(msg.content.as_text(), r#"{"exit_code":0}"#);
+    }
+
+    #[test]
+    fn tool_schema_to_api_value() {
+        let schema = ToolSchema {
+            name:        "my_tool".into(),
+            description: "does stuff".into(),
+            parameters:  serde_json::json!({"type": "object", "properties": {}}),
+        };
+        let api = schema.to_api_value();
+        assert_eq!(api["type"], "function");
+        assert_eq!(api["function"]["name"], "my_tool");
+        assert_eq!(api["function"]["description"], "does stuff");
+    }
+
+    #[test]
+    fn function_call_parse_args() {
+        let fc = FunctionCall {
+            name:      "terminal".into(),
+            arguments: r#"{"command":"ls","workdir":"/tmp"}"#.into(),
+        };
+        let args = fc.parse_args();
+        assert_eq!(args["command"], "ls");
+        assert_eq!(args["workdir"], "/tmp");
+    }
+
+    #[test]
+    fn function_call_parse_args_invalid_json_returns_null() {
+        let fc = FunctionCall {
+            name:      "bad".into(),
+            arguments: "not json".into(),
+        };
+        let args = fc.parse_args();
+        assert!(args.is_null());
+    }
+
+    #[test]
+    fn content_as_text_text_variant() {
+        let c = Content::Text("hello".into());
+        assert_eq!(c.as_text(), "hello");
+    }
+
+    #[test]
+    fn content_as_text_parts_variant() {
+        let c = Content::Parts(vec![
+            ContentPart { kind: "text".into(), text: Some("first".into()), cache_control: None },
+            ContentPart { kind: "text".into(), text: Some("second".into()), cache_control: None },
+        ]);
+        // as_text returns first part
+        assert_eq!(c.as_text(), "first");
+    }
+
+    #[test]
+    fn token_usage_default_is_zero() {
+        let u = TokenUsage::default();
+        assert_eq!(u.prompt_tokens, 0);
+        assert_eq!(u.completion_tokens, 0);
+        assert_eq!(u.cache_read_tokens, 0);
+    }
+}

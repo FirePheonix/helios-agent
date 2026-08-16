@@ -110,3 +110,84 @@ fn parse_simple_yaml_frontmatter(yaml: &str) -> anyhow::Result<SkillFrontMatter>
         .unwrap_or_default();
     Ok(meta)
 }
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn parse(content: &str) -> Skill {
+        Skill::parse(content, PathBuf::from("test.md")).expect("parse failed")
+    }
+
+    #[test]
+    fn parses_full_frontmatter() {
+        let content = r#"---
+name = "git-pr"
+description = "GitHub PR workflow"
+version = 2
+tags = ["git", "github"]
+category = "devops"
+pinned = true
+---
+
+## Steps
+1. Create a branch.
+"#;
+        let skill = parse(content);
+        assert_eq!(skill.meta.name, "git-pr");
+        assert_eq!(skill.meta.description, "GitHub PR workflow");
+        assert_eq!(skill.meta.version, 2);
+        assert!(skill.meta.tags.contains(&"git".to_owned()));
+        assert_eq!(skill.meta.category, "devops");
+        assert!(skill.meta.pinned);
+        assert!(skill.body.contains("## Steps"));
+    }
+
+    #[test]
+    fn parses_no_frontmatter_uses_first_heading() {
+        let content = "# My Skill\n\nSome body text.\n";
+        let skill = parse(content);
+        assert_eq!(skill.meta.name, "My Skill");
+        assert!(skill.body.contains("My Skill"));
+    }
+
+    #[test]
+    fn prompt_line_format() {
+        let content = r#"---
+name = "example"
+description = "An example skill"
+tags = ["a", "b"]
+---
+body
+"#;
+        let skill = parse(content);
+        let line = skill.prompt_line();
+        assert!(line.contains("**example**"));
+        assert!(line.contains("An example skill"));
+        assert!(line.contains("[a, b]"));
+    }
+
+    #[test]
+    fn config_satisfied_no_requirements() {
+        let content = "---\nname = \"simple\"\ndescription = \"x\"\n---\nbody\n";
+        let skill = parse(content);
+        assert!(skill.config_satisfied());
+    }
+
+    #[test]
+    fn config_satisfied_missing_env() {
+        let content = "---\nname = \"needs-key\"\ndescription = \"x\"\nrequires_env = [\"DEFINITELY_NOT_SET_XYZ_12345\"]\n---\nbody\n";
+        let skill = parse(content);
+        assert!(!skill.config_satisfied());
+    }
+
+    #[test]
+    fn bom_stripped() {
+        let content = "\u{feff}---\nname = \"bom-test\"\ndescription = \"x\"\n---\nbody\n";
+        let skill = parse(content);
+        assert_eq!(skill.meta.name, "bom-test");
+    }
+}
