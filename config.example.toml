@@ -1,21 +1,40 @@
-﻿# hermes config — save to ~/.hermes/config.toml
+﻿# helios config -- save to ~/.helios/config.toml
+# Run `helios install` to generate this file interactively.
 
 # ── Provider ──────────────────────────────────────────────────────────────
-# Options: openai | anthropic | ollama | openrouter | custom
-provider = "ollama"
-model    = "llama3.2"
+# provider = "anthropic"     # anthropic | openai | ollama | openrouter | bedrock
+# model    = "claude-opus-4-5"
+# api_key  = ""              # or set ANTHROPIC_API_KEY / OPENAI_API_KEY env var
+# base_url = ""              # override endpoint (e.g. http://localhost:11434 for Ollama)
 
-# API key (can also set OPENAI_API_KEY / ANTHROPIC_API_KEY env vars)
-api_key  = ""
-
-# Custom base URL (for Ollama, LM Studio, or self-hosted endpoints)
-base_url = "http://localhost:11434"
-
-# ── Agent ─────────────────────────────────────────────────────────────────
+# ── Loop knobs ─────────────────────────────────────────────────────────────
 max_iterations = 50
 max_tokens     = 8192
 
-# ── Plugins ───────────────────────────────────────────────────────────────
-# Directory scanned for plugin tool scripts at startup.
-# Leave empty to use the default: ~/.hermes/tools/
-plugin_dir = ""
+# ── Optional modules ────────────────────────────────────────────────────────
+# Toggle with `helios install` or edit here directly.
+[modules]
+tools   = true    # built-in terminal / read_file / write_file / web_fetch
+memory  = false   # persistent memory (see [memory] section below)
+skills  = false   # SKILL.md self-improvement loop
+mcp     = false   # MCP / subprocess plugin tools from ~/.helios/tools/
+cron    = false   # scheduled task runner (stub -- coming soon)
+gateway = false   # platform adapters: Telegram, Discord, Slack (stub -- coming soon)
+
+# ── Memory config ─────────────────────────────────────────────────────────
+# Only used when modules.memory = true.
+[memory]
+backend = "sqlite"    # sqlite | obsidian | external
+
+# For backend = "obsidian":  path = "/home/user/Documents/Obsidian/MyVault"
+# For backend = "external":  path = "python3 /home/user/.helios/memory_backend.py"
+path = ""
+
+# ── Skills ─────────────────────────────────────────────────────────────────
+# Additional directory to scan for SKILL.md files (besides ~/.helios/skills/).
+# skills_dir = "/home/user/my-skills"
+
+# ── MCP plugin directory ───────────────────────────────────────────────────
+# Directory for auto-discovered subprocess tool plugins.
+# Defaults to ~/.helios/tools/ when empty.
+# plugin_dir = ""

@@ -1,30 +1,36 @@
 ﻿#!/usr/bin/env python3
 """
-Example hermes plugin tool — echo/transform.
+Example Helios MCP plugin tool.
 
-Drop this in ~/.hermes/tools/echo.py and hermes will auto-discover it.
+Drop this file into ~/.helios/tools/echo.py and it will be auto-discovered
+on the next `helios` startup (requires modules.mcp = true in config).
 
-Protocol:
-  stdin:  {"id":"1","method":"schema"}          -> stdout: {"id":"1","result": <schema_json_string>}
-  stdin:  {"id":"2","method":"execute","params":{...}} -> stdout: {"id":"2","result": <result_json_string>}
+Protocol: newline-delimited JSON-RPC over stdin/stdout.
+  Core -> Tool:  {"id":"0","method":"schema"}
+  Tool -> Core:  {"id":"0","result": "<ToolSchema JSON string>"}
+  Core -> Tool:  {"id":"1","method":"execute","params":{...}}
+  Tool -> Core:  {"id":"1","result": "<result string>"}
 """
+
 import sys
 import json
 
 SCHEMA = {
     "name": "echo",
-    "description": "Echoes input text back, optionally transformed. Useful for testing plugin tools.",
+    "description": "Echo text back with optional transformation. "
+                   "Useful for testing the MCP plugin protocol.",
     "parameters": {
         "type": "object",
         "properties": {
             "text": {
-                "type":        "string",
+                "type": "string",
                 "description": "Text to echo"
             },
             "transform": {
-                "type":        "string",
-                "description": "Optional transform: upper | lower | reverse",
-                "enum":        ["upper", "lower", "reverse"]
+                "type": "string",
+                "enum": ["upper", "lower", "reverse", "none"],
+                "description": "Transformation to apply (default: none)",
+                "default": "none"
             }
         },
         "required": ["text"]
@@ -32,18 +38,20 @@ SCHEMA = {
 }
 
 
-def handle_execute(params: dict) -> dict:
+def execute(params: dict) -> dict:
     text = params.get("text", "")
-    transform = params.get("transform", "")
+    transform = params.get("transform", "none")
 
     if transform == "upper":
-        text = text.upper()
+        result = text.upper()
     elif transform == "lower":
-        text = text.lower()
+        result = text.lower()
     elif transform == "reverse":
-        text = text[::-1]
+        result = text[::-1]
+    else:
+        result = text
 
-    return {"result": text, "length": len(text)}
+    return {"output": result, "transform": transform}
 
 
 for line in sys.stdin:
@@ -52,17 +60,17 @@ for line in sys.stdin:
         continue
     try:
         req = json.loads(line)
-    except json.JSONDecodeError as e:
-        print(json.dumps({"id": None, "error": str(e)}), flush=True)
-        continue
+        req_id = req.get("id", "0")
+        method = req.get("method", "")
 
-    req_id = req.get("id", "0")
-    method = req.get("method", "")
+        if method == "schema":
+            response = {"id": req_id, "result": json.dumps(SCHEMA)}
+        elif method == "execute":
+            result = execute(req.get("params", {}))
+            response = {"id": req_id, "result": json.dumps(result)}
+        else:
+            response = {"id": req_id, "error": f"unknown method: {method}"}
 
-    if method == "schema":
-        print(json.dumps({"id": req_id, "result": json.dumps(SCHEMA)}), flush=True)
-    elif method == "execute":
-        result = handle_execute(req.get("params", {}))
-        print(json.dumps({"id": req_id, "result": json.dumps(result)}), flush=True)
-    else:
-        print(json.dumps({"id": req_id, "error": f"unknown method: {method}"}), flush=True)
+        print(json.dumps(response), flush=True)
+    except Exception as e:
+        print(json.dumps({"id": "0", "error": str(e)}), flush=True)
