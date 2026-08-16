@@ -279,86 +279,304 @@ pub struct ChatRequest {
 mod tests {
     use super::*;
 
-    #[test]
-    fn message_to_wire_strips_internal_fields() {
-        let mut msg = Message::assistant("hello", None);
-        msg.reasoning  = Some("internal thought".into());
-        msg.api_content = Some("override".into());
-        msg.ephemeral   = true;
+    // ── Message constructors ────────────────────────────────────────────────
 
-        let wire = msg.to_wire();
-        assert_eq!(wire["role"], "assistant");
-        // api_content override is applied
-        assert_eq!(wire["content"], "override");
-        // storage-only fields are absent
-        assert!(wire.get("reasoning").is_none() || wire["reasoning"].is_null());
-        assert!(wire.get("ephemeral").is_none() || wire["ephemeral"].is_null());
+    #[test]
+    fn user_message_constructor() {
+        let m = Message::user("hello");
+        assert_eq!(m.role, Role::User);
+        assert_eq!(m.content.as_text(), "hello");
+        assert!(m.tool_calls.is_none());
+        assert!(m.tool_call_id.is_none());
+        assert!(!m.ephemeral);
+    }
+
+    #[test]
+    fn system_message_constructor() {
+        let m = Message::system("you are helpful");
+        assert_eq!(m.role, Role::System);
+        assert_eq!(m.content.as_text(), "you are helpful");
+    }
+
+    #[test]
+    fn assistant_message_no_tools() {
+        let m = Message::assistant("done", None);
+        assert_eq!(m.role, Role::Assistant);
+        assert!(m.tool_calls.is_none());
+    }
+
+    #[test]
+    fn assistant_message_with_tool_calls() {
+        let tc = vec![ToolCall {
+            id:   "c1".into(),
+            kind: "function".into(),
+            function: FunctionCall { name: "terminal".into(), arguments: "{}".into() },
+        }];
+        let m = Message::assistant("running…", Some(tc.clone()));
+        assert_eq!(m.tool_calls.as_ref().unwrap().len(), 1);
+        assert_eq!(m.tool_calls.as_ref().unwrap()[0].id, "c1");
     }
 
     #[test]
     fn tool_result_message_fields() {
-        let msg = Message::tool_result("call_abc", "terminal", r#"{"exit_code":0}"#);
-        assert_eq!(msg.role, Role::Tool);
-        assert_eq!(msg.tool_call_id.as_deref(), Some("call_abc"));
-        assert_eq!(msg.name.as_deref(), Some("terminal"));
-        assert_eq!(msg.content.as_text(), r#"{"exit_code":0}"#);
+        let m = Message::tool_result("call_abc", "terminal", r#"{"exit_code":0}"#);
+        assert_eq!(m.role, Role::Tool);
+        assert_eq!(m.tool_call_id.as_deref(), Some("call_abc"));
+        assert_eq!(m.name.as_deref(), Some("terminal"));
+        assert_eq!(m.content.as_text(), r#"{"exit_code":0}"#);
+        assert!(m.tool_calls.is_none());
     }
 
     #[test]
-    fn tool_schema_to_api_value() {
-        let schema = ToolSchema {
-            name:        "my_tool".into(),
-            description: "does stuff".into(),
-            parameters:  serde_json::json!({"type": "object", "properties": {}}),
-        };
-        let api = schema.to_api_value();
-        assert_eq!(api["type"], "function");
-        assert_eq!(api["function"]["name"], "my_tool");
-        assert_eq!(api["function"]["description"], "does stuff");
+    fn user_message_empty_string() {
+        let m = Message::user("");
+        assert_eq!(m.content.as_text(), "");
+    }
+
+    // ── Message::to_wire ───────────────────────────────────────────────────
+
+    #[test]
+    fn to_wire_basic_user_message() {
+        let m = Message::user("hi");
+        let w = m.to_wire();
+        assert_eq!(w["role"], "user");
+        assert_eq!(w["content"], "hi");
+        assert!(w.get("reasoning").is_none() || w["reasoning"].is_null());
+        assert!(w.get("ephemeral").is_none() || w["ephemeral"].is_null());
     }
 
     #[test]
-    fn function_call_parse_args() {
-        let fc = FunctionCall {
-            name:      "terminal".into(),
-            arguments: r#"{"command":"ls","workdir":"/tmp"}"#.into(),
-        };
-        let args = fc.parse_args();
-        assert_eq!(args["command"], "ls");
-        assert_eq!(args["workdir"], "/tmp");
+    fn to_wire_applies_api_content_override() {
+        let mut m = Message::assistant("original", None);
+        m.api_content = Some("scrubbed".into());
+        let w = m.to_wire();
+        assert_eq!(w["content"], "scrubbed");
     }
 
     #[test]
-    fn function_call_parse_args_invalid_json_returns_null() {
-        let fc = FunctionCall {
-            name:      "bad".into(),
-            arguments: "not json".into(),
-        };
-        let args = fc.parse_args();
-        assert!(args.is_null());
+    fn to_wire_strips_reasoning_field() {
+        let mut m = Message::assistant("answer", None);
+        m.reasoning = Some("let me think…".into());
+        let w = m.to_wire();
+        // reasoning must not appear on the wire
+        assert!(w.get("reasoning").map_or(true, |v| v.is_null()));
     }
 
     #[test]
-    fn content_as_text_text_variant() {
-        let c = Content::Text("hello".into());
-        assert_eq!(c.as_text(), "hello");
+    fn to_wire_strips_ephemeral_field() {
+        let mut m = Message::user("temp");
+        m.ephemeral = true;
+        let w = m.to_wire();
+        assert!(w.get("ephemeral").map_or(true, |v| v.is_null()));
     }
 
     #[test]
-    fn content_as_text_parts_variant() {
+    fn to_wire_no_api_content_keeps_original_content() {
+        let m = Message::user("keep me");
+        let w = m.to_wire();
+        assert_eq!(w["content"], "keep me");
+    }
+
+    #[test]
+    fn to_wire_includes_tool_calls() {
+        let tc = vec![ToolCall {
+            id:   "x".into(),
+            kind: "function".into(),
+            function: FunctionCall { name: "f".into(), arguments: r#"{"k":"v"}"#.into() },
+        }];
+        let m = Message::assistant("", Some(tc));
+        let w = m.to_wire();
+        let calls = w["tool_calls"].as_array().expect("tool_calls should be array");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "x");
+        assert_eq!(calls[0]["function"]["name"], "f");
+    }
+
+    #[test]
+    fn to_wire_tool_result_includes_tool_call_id() {
+        let m = Message::tool_result("call_99", "my_tool", "result");
+        let w = m.to_wire();
+        assert_eq!(w["role"], "tool");
+        assert_eq!(w["tool_call_id"], "call_99");
+        assert_eq!(w["name"], "my_tool");
+    }
+
+    // ── Content ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn content_text_as_text() {
+        assert_eq!(Content::Text("hello".into()).as_text(), "hello");
+    }
+
+    #[test]
+    fn content_text_empty() {
+        assert_eq!(Content::Text(String::new()).as_text(), "");
+    }
+
+    #[test]
+    fn content_parts_returns_first_text() {
         let c = Content::Parts(vec![
             ContentPart { kind: "text".into(), text: Some("first".into()), cache_control: None },
             ContentPart { kind: "text".into(), text: Some("second".into()), cache_control: None },
         ]);
-        // as_text returns first part
         assert_eq!(c.as_text(), "first");
     }
 
     #[test]
-    fn token_usage_default_is_zero() {
+    fn content_parts_first_has_no_text_returns_empty() {
+        let c = Content::Parts(vec![
+            ContentPart { kind: "image_url".into(), text: None, cache_control: None },
+        ]);
+        assert_eq!(c.as_text(), "");
+    }
+
+    #[test]
+    fn content_parts_empty_vec_returns_empty() {
+        let c = Content::Parts(vec![]);
+        assert_eq!(c.as_text(), "");
+    }
+
+    // ── FunctionCall ───────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_args_valid_object() {
+        let fc = FunctionCall {
+            name: "t".into(),
+            arguments: r#"{"command":"ls","workdir":"/tmp"}"#.into(),
+        };
+        let a = fc.parse_args();
+        assert_eq!(a["command"], "ls");
+        assert_eq!(a["workdir"], "/tmp");
+    }
+
+    #[test]
+    fn parse_args_empty_string_returns_null() {
+        let fc = FunctionCall { name: "t".into(), arguments: "".into() };
+        assert!(fc.parse_args().is_null());
+    }
+
+    #[test]
+    fn parse_args_invalid_json_returns_null() {
+        let fc = FunctionCall { name: "t".into(), arguments: "not json at all".into() };
+        assert!(fc.parse_args().is_null());
+    }
+
+    #[test]
+    fn parse_args_json_array_is_valid() {
+        let fc = FunctionCall { name: "t".into(), arguments: "[1,2,3]".into() };
+        let a = fc.parse_args();
+        assert!(a.is_array());
+        assert_eq!(a[0], 1);
+    }
+
+    #[test]
+    fn parse_args_nested_json() {
+        let fc = FunctionCall {
+            name: "t".into(),
+            arguments: r#"{"a":{"b":{"c":42}}}"#.into(),
+        };
+        assert_eq!(fc.parse_args()["a"]["b"]["c"], 42);
+    }
+
+    #[test]
+    fn canonicalize_produces_deterministic_output() {
+        // Different key orderings should produce same canonical form
+        let mut fc1 = FunctionCall { name: "t".into(), arguments: r#"{"b":2,"a":1}"#.into() };
+        let mut fc2 = FunctionCall { name: "t".into(), arguments: r#"{"a":1,"b":2}"#.into() };
+        fc1.canonicalize();
+        fc2.canonicalize();
+        assert_eq!(fc1.arguments, fc2.arguments);
+    }
+
+    #[test]
+    fn canonicalize_noop_on_invalid_json() {
+        let mut fc = FunctionCall { name: "t".into(), arguments: "bad".into() };
+        fc.canonicalize(); // should not panic
+        assert_eq!(fc.arguments, "bad");
+    }
+
+    // ── ToolSchema ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn tool_schema_to_api_value_shape() {
+        let s = ToolSchema {
+            name:        "my_tool".into(),
+            description: "does stuff".into(),
+            parameters:  serde_json::json!({"type":"object","properties":{"x":{"type":"string"}}}),
+        };
+        let api = s.to_api_value();
+        assert_eq!(api["type"], "function");
+        assert_eq!(api["function"]["name"], "my_tool");
+        assert_eq!(api["function"]["description"], "does stuff");
+        assert_eq!(api["function"]["parameters"]["properties"]["x"]["type"], "string");
+    }
+
+    #[test]
+    fn tool_schema_to_api_value_preserves_parameters() {
+        let params = serde_json::json!({
+            "type": "object",
+            "properties": { "cmd": {"type":"string"} },
+            "required": ["cmd"]
+        });
+        let s = ToolSchema { name: "n".into(), description: "d".into(), parameters: params.clone() };
+        let api = s.to_api_value();
+        assert_eq!(api["function"]["parameters"], params);
+    }
+
+    // ── TokenUsage ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn token_usage_default_all_zero() {
         let u = TokenUsage::default();
         assert_eq!(u.prompt_tokens, 0);
         assert_eq!(u.completion_tokens, 0);
+        assert_eq!(u.total_tokens, 0);
         assert_eq!(u.cache_read_tokens, 0);
+        assert_eq!(u.cache_write_tokens, 0);
+    }
+
+    #[test]
+    fn token_usage_serialization_roundtrip() {
+        let u = TokenUsage {
+            prompt_tokens:     100,
+            completion_tokens: 50,
+            total_tokens:      150,
+            cache_read_tokens: 80,
+            cache_write_tokens: 20,
+        };
+        let json = serde_json::to_string(&u).unwrap();
+        let back: TokenUsage = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.prompt_tokens, 100);
+        assert_eq!(back.cache_write_tokens, 20);
+    }
+
+    // ── Role serialization ─────────────────────────────────────────────────
+
+    #[test]
+    fn role_serializes_lowercase() {
+        assert_eq!(serde_json::to_value(Role::User).unwrap(), "user");
+        assert_eq!(serde_json::to_value(Role::Assistant).unwrap(), "assistant");
+        assert_eq!(serde_json::to_value(Role::System).unwrap(), "system");
+        assert_eq!(serde_json::to_value(Role::Tool).unwrap(), "tool");
+    }
+
+    #[test]
+    fn role_deserializes_from_lowercase() {
+        let r: Role = serde_json::from_str(r#""user""#).unwrap();
+        assert_eq!(r, Role::User);
+    }
+
+    // ── ToolCall ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn tool_call_serializes_type_as_function() {
+        let tc = ToolCall {
+            id: "c1".into(),
+            kind: "function".into(),
+            function: FunctionCall { name: "f".into(), arguments: "{}".into() },
+        };
+        let v = serde_json::to_value(&tc).unwrap();
+        assert_eq!(v["type"], "function");
+        assert_eq!(v["id"], "c1");
     }
 }

@@ -118,76 +118,176 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn parse(content: &str) -> Skill {
-        Skill::parse(content, PathBuf::from("test.md")).expect("parse failed")
+    fn p(content: &str) -> Skill {
+        Skill::parse(content, PathBuf::from("test.md")).expect("parse should not fail")
     }
 
+    // ── Front-matter parsing ─────────────────────────────────────────────────
+
     #[test]
-    fn parses_full_frontmatter() {
-        let content = r#"---
+    fn full_frontmatter_all_fields() {
+        let skill = p(r#"---
 name = "git-pr"
 description = "GitHub PR workflow"
-version = 2
-tags = ["git", "github"]
+version = 3
+tags = ["git", "github", "code-review"]
 category = "devops"
 pinned = true
+requires_env = ["GITHUB_TOKEN"]
 ---
 
 ## Steps
 1. Create a branch.
-"#;
-        let skill = parse(content);
+"#);
         assert_eq!(skill.meta.name, "git-pr");
         assert_eq!(skill.meta.description, "GitHub PR workflow");
-        assert_eq!(skill.meta.version, 2);
-        assert!(skill.meta.tags.contains(&"git".to_owned()));
+        assert_eq!(skill.meta.version, 3);
+        assert_eq!(skill.meta.tags.len(), 3);
+        assert!(skill.meta.tags.contains(&"github".into()));
         assert_eq!(skill.meta.category, "devops");
         assert!(skill.meta.pinned);
+        assert_eq!(skill.meta.requires_env, vec!["GITHUB_TOKEN"]);
         assert!(skill.body.contains("## Steps"));
     }
 
     #[test]
-    fn parses_no_frontmatter_uses_first_heading() {
-        let content = "# My Skill\n\nSome body text.\n";
-        let skill = parse(content);
-        assert_eq!(skill.meta.name, "My Skill");
-        assert!(skill.body.contains("My Skill"));
+    fn minimal_frontmatter_only_name_and_description() {
+        let skill = p("---\nname = \"minimal\"\ndescription = \"just this\"\n---\nbody\n");
+        assert_eq!(skill.meta.name, "minimal");
+        assert_eq!(skill.meta.description, "just this");
+        assert_eq!(skill.meta.version, 0);
+        assert!(skill.meta.tags.is_empty());
+        assert!(!skill.meta.pinned);
+        assert!(skill.meta.requires_env.is_empty());
     }
 
     #[test]
-    fn prompt_line_format() {
-        let content = r#"---
-name = "example"
-description = "An example skill"
-tags = ["a", "b"]
----
-body
-"#;
-        let skill = parse(content);
+    fn no_frontmatter_uses_first_h1_heading_as_name() {
+        let skill = p("# My Heading Skill\n\nSome body text.\n");
+        assert_eq!(skill.meta.name, "My Heading Skill");
+        assert!(skill.body.contains("My Heading Skill"));
+    }
+
+    #[test]
+    fn no_frontmatter_no_heading_name_is_unnamed() {
+        let skill = p("Just a body with no heading or frontmatter.\n");
+        assert_eq!(skill.meta.name, "unnamed");
+    }
+
+    #[test]
+    fn bom_is_stripped_before_parsing() {
+        let skill = p("\u{feff}---\nname = \"bom-test\"\ndescription = \"d\"\n---\nbody\n");
+        assert_eq!(skill.meta.name, "bom-test");
+    }
+
+    #[test]
+    fn body_does_not_include_frontmatter() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\n---\nThis is the body.\n");
+        assert!(!skill.body.contains("name ="));
+        assert!(skill.body.contains("This is the body."));
+    }
+
+    #[test]
+    fn body_preserves_markdown_structure() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\n---\n## Steps\n1. One\n2. Two\n\n```bash\necho hi\n```\n");
+        assert!(skill.body.contains("## Steps"));
+        assert!(skill.body.contains("```bash"));
+        assert!(skill.body.contains("echo hi"));
+    }
+
+    #[test]
+    fn empty_body_after_frontmatter() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\n---\n");
+        assert!(skill.body.trim().is_empty());
+    }
+
+    #[test]
+    fn path_stored_on_skill() {
+        let skill = Skill::parse("---\nname=\"n\"\ndescription=\"d\"\n---\nb\n",
+                                  PathBuf::from("/skills/my_skill.md")).unwrap();
+        assert_eq!(skill.path, PathBuf::from("/skills/my_skill.md"));
+    }
+
+    #[test]
+    fn unicode_in_frontmatter_fields() {
+        let skill = p("---\nname = \"n\"\ndescription = \"こんにちは\"\n---\n本文\n");
+        assert_eq!(skill.meta.description, "こんにちは");
+        assert!(skill.body.contains("本文"));
+    }
+
+    #[test]
+    fn version_zero_when_not_specified() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\n---\nbody\n");
+        assert_eq!(skill.meta.version, 0);
+    }
+
+    #[test]
+    fn pinned_defaults_to_false() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\n---\nbody\n");
+        assert!(!skill.meta.pinned);
+    }
+
+    // ── prompt_line ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn prompt_line_with_tags() {
+        let skill = p("---\nname = \"my-skill\"\ndescription = \"Does things\"\ntags = [\"a\", \"b\"]\n---\nbody\n");
         let line = skill.prompt_line();
-        assert!(line.contains("**example**"));
-        assert!(line.contains("An example skill"));
+        assert!(line.starts_with("- **my-skill**"));
+        assert!(line.contains("Does things"));
         assert!(line.contains("[a, b]"));
     }
 
     #[test]
-    fn config_satisfied_no_requirements() {
-        let content = "---\nname = \"simple\"\ndescription = \"x\"\n---\nbody\n";
-        let skill = parse(content);
+    fn prompt_line_without_tags() {
+        let skill = p("---\nname = \"bare\"\ndescription = \"Simple\"\n---\nbody\n");
+        let line = skill.prompt_line();
+        assert!(line.starts_with("- **bare**"));
+        assert!(line.contains("Simple"));
+        assert!(!line.contains('['));
+    }
+
+    // ── full_content ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn full_content_includes_name_and_body() {
+        let skill = p("---\nname = \"myskill\"\ndescription = \"d\"\n---\nlearn this\n");
+        let fc = skill.full_content();
+        assert!(fc.contains("## Skill: myskill"));
+        assert!(fc.contains("learn this"));
+    }
+
+    // ── config_satisfied ─────────────────────────────────────────────────────
+
+    #[test]
+    fn config_satisfied_no_env_requirements() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\n---\nbody\n");
         assert!(skill.config_satisfied());
     }
 
     #[test]
-    fn config_satisfied_missing_env() {
-        let content = "---\nname = \"needs-key\"\ndescription = \"x\"\nrequires_env = [\"DEFINITELY_NOT_SET_XYZ_12345\"]\n---\nbody\n";
-        let skill = parse(content);
+    fn config_satisfied_with_present_env_var() {
+        // PATH is universally set
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\nrequires_env = [\"PATH\"]\n---\nbody\n");
+        assert!(skill.config_satisfied());
+    }
+
+    #[test]
+    fn config_not_satisfied_with_missing_env_var() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\nrequires_env = [\"HELIOS_TEST_DEFINITELY_NOT_SET_XYZABC\"]\n---\nbody\n");
         assert!(!skill.config_satisfied());
     }
 
     #[test]
-    fn bom_stripped() {
-        let content = "\u{feff}---\nname = \"bom-test\"\ndescription = \"x\"\n---\nbody\n";
-        let skill = parse(content);
-        assert_eq!(skill.meta.name, "bom-test");
+    fn config_not_satisfied_if_any_env_missing() {
+        // PATH present but second one not
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\nrequires_env = [\"PATH\", \"HELIOS_TEST_DEFINITELY_NOT_SET_XYZABC\"]\n---\nbody\n");
+        assert!(!skill.config_satisfied());
+    }
+
+    #[test]
+    fn config_satisfied_empty_requires_env() {
+        let skill = p("---\nname = \"n\"\ndescription = \"d\"\nrequires_env = []\n---\nbody\n");
+        assert!(skill.config_satisfied());
     }
 }

@@ -178,3 +178,227 @@ impl ToolRouter {
 impl Default for ToolRouter {
     fn default() -> Self { Self::new() }
 }
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ToolSchema;
+
+    // ── Helpers ─────────────────────────────────────────────────────────────
+
+    fn schema(name: &str) -> ToolSchema {
+        ToolSchema {
+            name:        name.into(),
+            description: format!("{name} tool"),
+            parameters:  serde_json::json!({"type":"object","properties":{}}),
+        }
+    }
+
+    struct EchoTool { name: String }
+    #[async_trait::async_trait]
+    impl Tool for EchoTool {
+        fn name(&self)     -> &str    { &self.name }
+        fn schema(&self)   -> ToolSchema { schema(&self.name) }
+        async fn run(&self, args: Value) -> anyhow::Result<String> {
+            Ok(args.to_string())
+        }
+    }
+
+    struct AlwaysErrorTool;
+    #[async_trait::async_trait]
+    impl Tool for AlwaysErrorTool {
+        fn name(&self)   -> &str { "error_tool" }
+        fn schema(&self) -> ToolSchema { schema("error_tool") }
+        async fn run(&self, _args: Value) -> anyhow::Result<String> {
+            anyhow::bail!("intentional error")
+        }
+    }
+
+    struct UnavailableTool;
+    #[async_trait::async_trait]
+    impl Tool for UnavailableTool {
+        fn name(&self)      -> &str { "unavailable" }
+        fn schema(&self)    -> ToolSchema { schema("unavailable") }
+        fn available(&self) -> bool { false }
+        async fn run(&self, _a: Value) -> anyhow::Result<String> { Ok("{}".into()) }
+    }
+
+    struct BigOutputTool { size: usize }
+    #[async_trait::async_trait]
+    impl Tool for BigOutputTool {
+        fn name(&self)   -> &str { "big" }
+        fn schema(&self) -> ToolSchema { schema("big") }
+        async fn run(&self, _a: Value) -> anyhow::Result<String> {
+            Ok("x".repeat(self.size))
+        }
+    }
+
+    struct CustomToolsetTool;
+    #[async_trait::async_trait]
+    impl Tool for CustomToolsetTool {
+        fn name(&self)    -> &str { "custom" }
+        fn schema(&self)  -> ToolSchema { schema("custom") }
+        fn toolset(&self) -> &str { "custom_set" }
+        async fn run(&self, _a: Value) -> anyhow::Result<String> { Ok("{}".into()) }
+    }
+
+    // ── Registration ────────────────────────────────────────────────────────
+
+    #[test]
+    fn register_increases_tool_count() {
+        let mut r = ToolRouter::new();
+        assert_eq!(r.tool_count(), 0);
+        r.register(EchoTool { name: "a".into() });
+        assert_eq!(r.tool_count(), 1);
+        r.register(EchoTool { name: "b".into() });
+        assert_eq!(r.tool_count(), 2);
+    }
+
+    #[test]
+    fn register_boxed_increases_tool_count() {
+        let mut r = ToolRouter::new();
+        r.register_boxed(Box::new(EchoTool { name: "boxed".into() }));
+        assert_eq!(r.tool_count(), 1);
+    }
+
+    #[test]
+    fn default_router_is_empty() {
+        let r = ToolRouter::default();
+        assert_eq!(r.tool_count(), 0);
+    }
+
+    // ── api_schemas ─────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn api_schemas_returns_available_tools() {
+        let mut r = ToolRouter::new();
+        r.register(EchoTool { name: "echo".into() });
+        r.register(EchoTool { name: "echo2".into() });
+        let schemas = r.api_schemas().await;
+        assert_eq!(schemas.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn api_schemas_excludes_unavailable_tools() {
+        let mut r = ToolRouter::new();
+        r.register(EchoTool { name: "visible".into() });
+        r.register(UnavailableTool);
+        let schemas = r.api_schemas().await;
+        assert_eq!(schemas.len(), 1);
+        assert_eq!(schemas[0]["function"]["name"], "visible");
+    }
+
+    #[tokio::test]
+    async fn api_schemas_empty_router_returns_empty() {
+        let r = ToolRouter::new();
+        assert!(r.api_schemas().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_schemas_shape_is_openai_function_format() {
+        let mut r = ToolRouter::new();
+        r.register(EchoTool { name: "my_tool".into() });
+        let schemas = r.api_schemas().await;
+        let s = &schemas[0];
+        assert_eq!(s["type"], "function");
+        assert_eq!(s["function"]["name"], "my_tool");
+        assert!(!s["function"]["description"].as_str().unwrap_or("").is_empty());
+    }
+
+    // ── dispatch ────────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn dispatch_calls_correct_tool() {
+        let mut r = ToolRouter::new();
+        r.register(EchoTool { name: "echo".into() });
+        let result = r.dispatch("echo", serde_json::json!({"key":"val"})).await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(parsed["key"], "val");
+    }
+
+    #[tokio::test]
+    async fn dispatch_unknown_tool_returns_error() {
+        let r = ToolRouter::new();
+        let err = r.dispatch("nonexistent", serde_json::json!({})).await;
+        assert!(err.is_err());
+        assert!(err.unwrap_err().to_string().contains("nonexistent"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_tool_error_returns_error_json() {
+        // ToolRouter::dispatch catches tool errors and returns a JSON error string, not Err
+        let mut r = ToolRouter::new();
+        r.register(AlwaysErrorTool);
+        let result = r.dispatch("error_tool", serde_json::json!({})).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert!(v.get("error").is_some(), "expected {{\"error\": ...}} in result, got: {result}");
+    }
+
+    #[tokio::test]
+    async fn dispatch_result_truncated_at_40k() {
+        let mut r = ToolRouter::new();
+        r.register(BigOutputTool { size: 50_000 });
+        let result = r.dispatch("big", serde_json::json!({})).await.unwrap();
+        // Result should be a truncation wrapper JSON, not the raw 50k string
+        let v: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["chars_total"], 50_000);
+    }
+
+    #[tokio::test]
+    async fn dispatch_result_not_truncated_at_40k_boundary() {
+        let mut r = ToolRouter::new();
+        r.register(BigOutputTool { size: 40_000 });
+        let result = r.dispatch("big", serde_json::json!({})).await.unwrap();
+        // Exactly 40_000 chars: not truncated, raw string returned
+        assert_eq!(result.len(), 40_000);
+        assert!(!result.contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_result_under_40k_not_truncated() {
+        let mut r = ToolRouter::new();
+        r.register(BigOutputTool { size: 100 });
+        let result = r.dispatch("big", serde_json::json!({})).await.unwrap();
+        assert_eq!(result.len(), 100);
+    }
+
+    #[tokio::test]
+    async fn dispatch_with_null_args() {
+        let mut r = ToolRouter::new();
+        r.register(EchoTool { name: "echo".into() });
+        // null is valid JSON
+        let result = r.dispatch("echo", serde_json::Value::Null).await.unwrap();
+        assert_eq!(result, "null");
+    }
+
+    // ── toolset ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn toolset_default_is_default() {
+        let t = EchoTool { name: "t".into() };
+        assert_eq!(t.toolset(), "default");
+    }
+
+    #[test]
+    fn toolset_custom_overrides() {
+        let t = CustomToolsetTool;
+        assert_eq!(t.toolset(), "custom_set");
+    }
+
+    // ── available default ───────────────────────────────────────────────────
+
+    #[test]
+    fn available_defaults_to_true() {
+        let t = EchoTool { name: "t".into() };
+        assert!(t.available());
+    }
+
+    #[test]
+    fn unavailable_tool_is_false() {
+        let t = UnavailableTool;
+        assert!(!t.available());
+    }
+}

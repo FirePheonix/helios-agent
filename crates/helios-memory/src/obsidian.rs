@@ -121,3 +121,99 @@ fn parse_obsidian_line(line: &str) -> Option<MemoryEntry> {
         stored_at: stored_at.to_owned(),
     })
 }
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── parse_obsidian_line ──────────────────────────────────────────────────
+
+    #[test]
+    fn parse_full_line() {
+        let line = "- [preference] **editor**: neovim (2026-01-01T00:00:00Z)";
+        let e = parse_obsidian_line(line).expect("should parse");
+        assert_eq!(e.key, "editor");
+        assert_eq!(e.content, "neovim");
+        assert_eq!(e.tag.as_deref(), Some("preference"));
+        assert_eq!(e.stored_at, "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn parse_line_without_timestamp() {
+        let line = "- [fact] **lang**: Rust";
+        let e = parse_obsidian_line(line).expect("should parse");
+        assert_eq!(e.key, "lang");
+        assert_eq!(e.content, "Rust");
+        assert_eq!(e.stored_at, "");
+    }
+
+    #[test]
+    fn parse_line_with_spaces_in_content() {
+        let line = "- [note] **project/status**: working on the CLI refactor (2026-01-02T10:00:00Z)";
+        let e = parse_obsidian_line(line).expect("should parse");
+        assert_eq!(e.key, "project/status");
+        assert!(e.content.contains("CLI refactor"));
+    }
+
+    #[test]
+    fn parse_line_key_with_slashes() {
+        let line = "- [pref] **user/editor/theme**: dracula (ts)";
+        let e = parse_obsidian_line(line).expect("should parse");
+        assert_eq!(e.key, "user/editor/theme");
+    }
+
+    #[test]
+    fn parse_line_not_a_memory_returns_none() {
+        assert!(parse_obsidian_line("# Heading").is_none());
+        assert!(parse_obsidian_line("regular paragraph text").is_none());
+        assert!(parse_obsidian_line("- bullet without brackets").is_none());
+        assert!(parse_obsidian_line("").is_none());
+    }
+
+    #[test]
+    fn parse_line_missing_bold_markers_returns_none() {
+        // Missing ** around key
+        assert!(parse_obsidian_line("- [tag] key: content").is_none());
+    }
+
+    #[test]
+    fn parse_line_empty_tag() {
+        let line = "- [] **key**: val";
+        let e = parse_obsidian_line(line).expect("should parse");
+        assert_eq!(e.tag.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn parse_line_unicode_content() {
+        let line = "- [fact] **greeting**: こんにちは (2026-01-01T00:00:00Z)";
+        let e = parse_obsidian_line(line).expect("should parse");
+        assert_eq!(e.content, "こんにちは");
+    }
+
+    // ── daily_note_path ──────────────────────────────────────────────────────
+
+    #[test]
+    fn daily_note_path_format() {
+        let vault = std::path::PathBuf::from("myvault");
+        let obs = ObsidianMemory::new(vault.clone());
+        let path = obs.daily_note_path();
+        // Should end in .md
+        assert!(path.to_string_lossy().ends_with(".md"));
+        // Should be nested under vault
+        assert!(path.starts_with(&vault));
+        // Should have exactly 3 more components: year / month / date.md
+        let rel = path.strip_prefix(&vault).unwrap();
+        let parts: Vec<_> = rel.components().collect();
+        assert_eq!(parts.len(), 3, "expected year/month/date.md, got {:?}", path);
+    }
+
+    // ── delete is noop ───────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn delete_is_noop_returns_ok() {
+        let obs = ObsidianMemory::new(std::path::PathBuf::from("/tmp/nonexistent_vault_xyz"));
+        obs.delete("any_key").await.unwrap();
+    }
+}

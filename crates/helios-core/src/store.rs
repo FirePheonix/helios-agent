@@ -356,144 +356,316 @@ fn unix_now() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Content, Role};
+    use crate::types::{FunctionCall, Role, ToolCall};
 
-    fn make_store() -> SessionStore {
+    fn store() -> SessionStore {
         SessionStore::in_memory().expect("in-memory store")
     }
 
+    // ── Session CRUD ────────────────────────────────────────────────────────
+
     #[test]
     fn create_and_get_session() {
-        let store = make_store();
-        store.create_session("sess-1", "gpt-4o", "cli", Some("You are helpful.")).unwrap();
-        let row = store.get_session("sess-1").unwrap().expect("session not found");
-        assert_eq!(row.id, "sess-1");
+        let s = store();
+        s.create_session("s1", "gpt-4o", "cli", Some("system prompt")).unwrap();
+        let row = s.get_session("s1").unwrap().expect("should exist");
+        assert_eq!(row.id, "s1");
         assert_eq!(row.model, "gpt-4o");
-        assert_eq!(row.system_prompt.as_deref(), Some("You are helpful."));
+        assert_eq!(row.platform, "cli");
+        assert_eq!(row.system_prompt.as_deref(), Some("system prompt"));
+        assert_eq!(row.input_tokens, 0);
+        assert_eq!(row.output_tokens, 0);
+    }
+
+    #[test]
+    fn get_session_returns_none_for_unknown_id() {
+        let s = store();
+        assert!(s.get_session("does-not-exist").unwrap().is_none());
+    }
+
+    #[test]
+    fn create_session_without_system_prompt() {
+        let s = store();
+        s.create_session("s2", "m", "cli", None).unwrap();
+        let row = s.get_session("s2").unwrap().unwrap();
+        assert!(row.system_prompt.is_none());
     }
 
     #[test]
     fn list_sessions_empty() {
-        let store = make_store();
-        let sessions = store.list_sessions(10).unwrap();
-        assert!(sessions.is_empty());
+        assert!(store().list_sessions(10).unwrap().is_empty());
     }
 
     #[test]
-    fn list_sessions_returns_most_recent_first() {
-        let store = make_store();
-        store.create_session("s1", "m1", "cli", None).unwrap();
-        store.create_session("s2", "m2", "cli", None).unwrap();
-        store.update_session_activity("s1", 10, 5).unwrap();
-        store.update_session_activity("s2", 20, 10).unwrap();
-        let sessions = store.list_sessions(10).unwrap();
-        assert_eq!(sessions.len(), 2);
-        // s2 had most recent activity
-        assert_eq!(sessions[0].id, "s2");
+    fn list_sessions_respects_limit() {
+        let s = store();
+        for i in 0..5 {
+            s.create_session(&format!("s{i}"), "m", "cli", None).unwrap();
+            s.update_session_activity(&format!("s{i}"), i as u64, 0).unwrap();
+        }
+        let rows = s.list_sessions(3).unwrap();
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]
-    fn flush_and_load_messages() {
-        let store = make_store();
-        store.create_session("sess-2", "gpt-4o", "cli", None).unwrap();
+    fn list_sessions_ordered_by_most_recent_activity() {
+        let s = store();
+        s.create_session("a", "m", "cli", None).unwrap();
+        s.create_session("b", "m", "cli", None).unwrap();
+        s.update_session_activity("a", 5, 5).unwrap();
+        // b updated after a
+        s.update_session_activity("b", 5, 5).unwrap();
+        let rows = s.list_sessions(10).unwrap();
+        assert_eq!(rows[0].id, "b");
+    }
 
+    #[test]
+    fn update_session_activity_accumulates_tokens() {
+        let s = store();
+        s.create_session("t", "m", "cli", None).unwrap();
+        s.update_session_activity("t", 100, 50).unwrap();
+        s.update_session_activity("t", 200, 75).unwrap();
+        let row = s.get_session("t").unwrap().unwrap();
+        assert_eq!(row.input_tokens, 300);
+        assert_eq!(row.output_tokens, 125);
+    }
+
+    #[test]
+    fn set_session_title() {
+        let s = store();
+        s.create_session("titled", "m", "cli", None).unwrap();
+        s.set_session_title("titled", "My Session").unwrap();
+        let row = s.get_session("titled").unwrap().unwrap();
+        assert_eq!(row.title.as_deref(), Some("My Session"));
+    }
+
+    #[test]
+    fn set_system_prompt_updates_value() {
+        let s = store();
+        s.create_session("sp", "m", "cli", Some("old prompt")).unwrap();
+        s.set_system_prompt("sp", "new prompt").unwrap();
+        let row = s.get_session("sp").unwrap().unwrap();
+        assert_eq!(row.system_prompt.as_deref(), Some("new prompt"));
+    }
+
+    // ── Message persistence ─────────────────────────────────────────────────
+
+    #[test]
+    fn flush_and_load_basic_messages() {
+        let s = store();
+        s.create_session("m1", "m", "cli", None).unwrap();
         let msgs = vec![
             Message::user("hello"),
-            Message::assistant("hi there", None),
+            Message::assistant("hi", None),
         ];
-        store.flush_messages("sess-2", &msgs).unwrap();
-
-        let loaded = store.load_messages("sess-2").unwrap();
+        s.flush_messages("m1", &msgs).unwrap();
+        let loaded = s.load_messages("m1").unwrap();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].role, Role::User);
         assert_eq!(loaded[0].content.as_text(), "hello");
         assert_eq!(loaded[1].role, Role::Assistant);
+        assert_eq!(loaded[1].content.as_text(), "hi");
     }
 
     #[test]
-    fn flush_messages_is_idempotent() {
-        let store = make_store();
-        store.create_session("sess-3", "gpt-4o", "cli", None).unwrap();
-
-        let msgs = vec![Message::user("first"), Message::assistant("reply", None)];
-        store.flush_messages("sess-3", &msgs).unwrap();
-        // flush again with same messages -- should not duplicate
-        store.flush_messages("sess-3", &msgs).unwrap();
-
-        let loaded = store.load_messages("sess-3").unwrap();
-        assert_eq!(loaded.len(), 2);
+    fn flush_empty_messages_is_noop() {
+        let s = store();
+        s.create_session("empty", "m", "cli", None).unwrap();
+        s.flush_messages("empty", &[]).unwrap();
+        assert!(s.load_messages("empty").unwrap().is_empty());
     }
 
     #[test]
-    fn flush_incremental_messages() {
-        let store = make_store();
-        store.create_session("sess-4", "gpt-4o", "cli", None).unwrap();
+    fn flush_is_idempotent_no_duplicates() {
+        let s = store();
+        s.create_session("idem", "m", "cli", None).unwrap();
+        let msgs = vec![Message::user("a"), Message::assistant("b", None)];
+        s.flush_messages("idem", &msgs).unwrap();
+        s.flush_messages("idem", &msgs).unwrap(); // flush same slice again
+        s.flush_messages("idem", &msgs).unwrap(); // and again
+        assert_eq!(s.load_messages("idem").unwrap().len(), 2);
+    }
 
-        let mut msgs = vec![Message::user("turn 1"), Message::assistant("ok", None)];
-        store.flush_messages("sess-4", &msgs).unwrap();
-
-        msgs.push(Message::user("turn 2"));
-        msgs.push(Message::assistant("got it", None));
-        store.flush_messages("sess-4", &msgs).unwrap();
-
-        let loaded = store.load_messages("sess-4").unwrap();
+    #[test]
+    fn flush_incremental_only_appends_new_messages() {
+        let s = store();
+        s.create_session("inc", "m", "cli", None).unwrap();
+        let mut msgs = vec![Message::user("t1"), Message::assistant("r1", None)];
+        s.flush_messages("inc", &msgs).unwrap();
+        msgs.push(Message::user("t2"));
+        msgs.push(Message::assistant("r2", None));
+        s.flush_messages("inc", &msgs).unwrap();
+        let loaded = s.load_messages("inc").unwrap();
         assert_eq!(loaded.len(), 4);
+        assert_eq!(loaded[2].content.as_text(), "t2");
+        assert_eq!(loaded[3].content.as_text(), "r2");
     }
 
     #[test]
-    fn ephemeral_messages_not_persisted() {
-        let store = make_store();
-        store.create_session("sess-5", "gpt-4o", "cli", None).unwrap();
-
-        let mut ephemeral = Message::user("do not persist me");
-        ephemeral.ephemeral = true;
-        let msgs = vec![Message::user("persist me"), ephemeral];
-        store.flush_messages("sess-5", &msgs).unwrap();
-
-        let loaded = store.load_messages("sess-5").unwrap();
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].content.as_text(), "persist me");
+    fn ephemeral_messages_are_not_persisted() {
+        let s = store();
+        s.create_session("eph", "m", "cli", None).unwrap();
+        let mut eph = Message::user("skip me");
+        eph.ephemeral = true;
+        let msgs = vec![Message::user("keep me"), eph, Message::assistant("also keep", None)];
+        s.flush_messages("eph", &msgs).unwrap();
+        let loaded = s.load_messages("eph").unwrap();
+        // only non-ephemeral messages stored
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].content.as_text(), "keep me");
+        assert_eq!(loaded[1].content.as_text(), "also keep");
     }
+
+    #[test]
+    fn all_messages_ephemeral_stores_nothing() {
+        let s = store();
+        s.create_session("alleph", "m", "cli", None).unwrap();
+        let mut m1 = Message::user("x");
+        let mut m2 = Message::user("y");
+        m1.ephemeral = true;
+        m2.ephemeral = true;
+        s.flush_messages("alleph", &[m1, m2]).unwrap();
+        assert!(s.load_messages("alleph").unwrap().is_empty());
+    }
+
+    #[test]
+    fn tool_result_message_round_trips() {
+        let s = store();
+        s.create_session("tc", "m", "cli", None).unwrap();
+        let tc = ToolCall {
+            id:   "call_99".into(),
+            kind: "function".into(),
+            function: FunctionCall { name: "terminal".into(), arguments: r#"{"command":"ls"}"#.into() },
+        };
+        let msgs = vec![
+            Message::user("run ls"),
+            Message::assistant("", Some(vec![tc])),
+            Message::tool_result("call_99", "terminal", r#"{"stdout":"a.txt","exit_code":0}"#),
+        ];
+        s.flush_messages("tc", &msgs).unwrap();
+        let loaded = s.load_messages("tc").unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[2].role, Role::Tool);
+        assert_eq!(loaded[2].tool_call_id.as_deref(), Some("call_99"));
+        assert_eq!(loaded[2].name.as_deref(), Some("terminal"));
+        let result_text = loaded[2].content.as_text();
+        assert!(result_text.contains("a.txt"));
+    }
+
+    #[test]
+    fn assistant_message_with_tool_calls_round_trips() {
+        let s = store();
+        s.create_session("atc", "m", "cli", None).unwrap();
+        let tc = ToolCall {
+            id:   "c1".into(),
+            kind: "function".into(),
+            function: FunctionCall { name: "read_file".into(), arguments: r#"{"path":"/tmp/x"}"#.into() },
+        };
+        let msgs = vec![Message::assistant("reading…", Some(vec![tc]))];
+        s.flush_messages("atc", &msgs).unwrap();
+        let loaded = s.load_messages("atc").unwrap();
+        assert_eq!(loaded.len(), 1);
+        let tcs = loaded[0].tool_calls.as_ref().expect("tool_calls should be present");
+        assert_eq!(tcs.len(), 1);
+        assert_eq!(tcs[0].id, "c1");
+        assert_eq!(tcs[0].function.name, "read_file");
+    }
+
+    #[test]
+    fn large_message_content_round_trips() {
+        let s = store();
+        s.create_session("big", "m", "cli", None).unwrap();
+        let big = "x".repeat(100_000);
+        let msgs = vec![Message::user(big.clone())];
+        s.flush_messages("big", &msgs).unwrap();
+        let loaded = s.load_messages("big").unwrap();
+        assert_eq!(loaded[0].content.as_text().len(), 100_000);
+    }
+
+    #[test]
+    fn unicode_content_round_trips() {
+        let s = store();
+        s.create_session("uni", "m", "cli", None).unwrap();
+        let text = "こんにちは 🌟 привет";
+        let msgs = vec![Message::user(text)];
+        s.flush_messages("uni", &msgs).unwrap();
+        let loaded = s.load_messages("uni").unwrap();
+        assert_eq!(loaded[0].content.as_text(), text);
+    }
+
+    #[test]
+    fn system_message_is_persisted() {
+        let s = store();
+        s.create_session("sys", "m", "cli", None).unwrap();
+        let msgs = vec![Message::system("be a pirate")];
+        s.flush_messages("sys", &msgs).unwrap();
+        let loaded = s.load_messages("sys").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].role, Role::System);
+    }
+
+    #[test]
+    fn load_messages_returns_in_insertion_order() {
+        let s = store();
+        s.create_session("ord", "m", "cli", None).unwrap();
+        let msgs: Vec<Message> = (0..10)
+            .map(|i| Message::user(format!("msg {i}")))
+            .collect();
+        s.flush_messages("ord", &msgs).unwrap();
+        let loaded = s.load_messages("ord").unwrap();
+        for i in 0..10 {
+            assert_eq!(loaded[i].content.as_text(), format!("msg {i}"));
+        }
+    }
+
+    // ── Compression lock ────────────────────────────────────────────────────
 
     #[test]
     fn compression_lock_acquire_and_release() {
-        let store = make_store();
-        store.create_session("sess-lock", "m", "cli", None).unwrap();
-
-        let acquired = store.acquire_compression_lock("sess-lock", 60.0).unwrap();
-        assert!(acquired, "first acquire should succeed");
-
-        let again = store.acquire_compression_lock("sess-lock", 60.0).unwrap();
-        assert!(!again, "second acquire should fail while lock is held");
-
-        store.release_compression_lock("sess-lock").unwrap();
-
-        let after_release = store.acquire_compression_lock("sess-lock", 60.0).unwrap();
-        assert!(after_release, "acquire after release should succeed");
+        let s = store();
+        s.create_session("lk", "m", "cli", None).unwrap();
+        assert!(s.acquire_compression_lock("lk", 60.0).unwrap(), "first acquire");
+        assert!(!s.acquire_compression_lock("lk", 60.0).unwrap(), "second acquire blocked");
+        s.release_compression_lock("lk").unwrap();
+        assert!(s.acquire_compression_lock("lk", 60.0).unwrap(), "acquire after release");
     }
 
     #[test]
-    fn tool_result_message_roundtrip() {
-        let store = make_store();
-        store.create_session("sess-tool", "m", "cli", None).unwrap();
+    fn compression_lock_different_sessions_independent() {
+        let s = store();
+        s.create_session("lk1", "m", "cli", None).unwrap();
+        s.create_session("lk2", "m", "cli", None).unwrap();
+        assert!(s.acquire_compression_lock("lk1", 60.0).unwrap());
+        // lk2 should still be acquirable
+        assert!(s.acquire_compression_lock("lk2", 60.0).unwrap());
+    }
 
-        let msgs = vec![
-            Message::user("run ls"),
-            Message::assistant("", Some(vec![crate::types::ToolCall {
-                id:   "call_1".into(),
-                kind: "function".into(),
-                function: crate::types::FunctionCall {
-                    name:      "terminal".into(),
-                    arguments: r#"{"command":"ls"}"#.into(),
-                },
-            }])),
-            Message::tool_result("call_1", "terminal", r#"{"stdout":"file.txt","exit_code":0}"#),
-        ];
-        store.flush_messages("sess-tool", &msgs).unwrap();
+    #[test]
+    fn compression_lock_expired_allows_reacquire() {
+        let s = store();
+        s.create_session("exp", "m", "cli", None).unwrap();
+        // Acquire with a TTL that expires in the past (negative = already expired)
+        // Acquire with TTL of 0 -- the lock expires immediately
+        assert!(s.acquire_compression_lock("exp", 0.0).unwrap());
+        // Second acquire should succeed because TTL=0 means it already expired
+        // (the DELETE of expired locks happens at next acquire)
+        assert!(s.acquire_compression_lock("exp", 60.0).unwrap());
+    }
 
-        let loaded = store.load_messages("sess-tool").unwrap();
-        assert_eq!(loaded.len(), 3);
-        assert_eq!(loaded[2].role, Role::Tool);
-        assert_eq!(loaded[2].tool_call_id.as_deref(), Some("call_1"));
+    // ── Multiple sessions isolation ─────────────────────────────────────────
+
+    #[test]
+    fn messages_isolated_between_sessions() {
+        let s = store();
+        s.create_session("sess_a", "m", "cli", None).unwrap();
+        s.create_session("sess_b", "m", "cli", None).unwrap();
+        s.flush_messages("sess_a", &[Message::user("for a")]).unwrap();
+        s.flush_messages("sess_b", &[Message::user("for b"), Message::user("also b")]).unwrap();
+        let a = s.load_messages("sess_a").unwrap();
+        let b = s.load_messages("sess_b").unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(b.len(), 2);
+        assert_eq!(a[0].content.as_text(), "for a");
+        assert_eq!(b[1].content.as_text(), "also b");
     }
 }

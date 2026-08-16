@@ -222,3 +222,182 @@ impl Tool for MemoryDeleteTool {
         Ok(serde_json::json!({ "success": true, "key": key }).to_string())
     }
 }
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use crate::sqlite::SqliteMemory;
+    use helios_core::Tool;
+
+    fn backend() -> Arc<dyn Memory> {
+        Arc::new(SqliteMemory::in_memory().unwrap())
+    }
+
+    // ── memory_store ─────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn store_tool_stores_and_returns_success() {
+        let t = MemoryStoreTool { mem: backend() };
+        let args = serde_json::json!({"key": "lang", "content": "Rust", "tag": "preference"});
+        let r: serde_json::Value = serde_json::from_str(&t.run(args).await.unwrap()).unwrap();
+        assert_eq!(r["success"], true);
+        assert_eq!(r["key"], "lang");
+    }
+
+    #[tokio::test]
+    async fn store_tool_missing_key_errors() {
+        let t = MemoryStoreTool { mem: backend() };
+        assert!(t.run(serde_json::json!({"content": "v"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn store_tool_missing_content_errors() {
+        let t = MemoryStoreTool { mem: backend() };
+        assert!(t.run(serde_json::json!({"key": "k"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn store_tool_optional_tag() {
+        let t = MemoryStoreTool { mem: backend() };
+        let r = t.run(serde_json::json!({"key": "k", "content": "v"})).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["success"], true);
+    }
+
+    // ── memory_recall ────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn recall_tool_found() {
+        let mem = backend();
+        // store directly
+        mem.store(crate::memory::MemoryEntry {
+            key: "editor".into(), content: "neovim".into(),
+            tag: Some("pref".into()), stored_at: "2026-01-01".into(),
+        }).await.unwrap();
+
+        let t = MemoryRecallTool { mem };
+        let r: serde_json::Value = serde_json::from_str(
+            &t.run(serde_json::json!({"key": "editor"})).await.unwrap()
+        ).unwrap();
+        assert_eq!(r["found"], true);
+        assert_eq!(r["content"], "neovim");
+        assert_eq!(r["tag"], "pref");
+    }
+
+    #[tokio::test]
+    async fn recall_tool_not_found() {
+        let t = MemoryRecallTool { mem: backend() };
+        let r: serde_json::Value = serde_json::from_str(
+            &t.run(serde_json::json!({"key": "ghost"})).await.unwrap()
+        ).unwrap();
+        assert_eq!(r["found"], false);
+        assert_eq!(r["key"], "ghost");
+    }
+
+    #[tokio::test]
+    async fn recall_tool_missing_key_errors() {
+        let t = MemoryRecallTool { mem: backend() };
+        assert!(t.run(serde_json::json!({})).await.is_err());
+    }
+
+    // ── memory_search ────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn search_tool_returns_matches() {
+        let mem = backend();
+        for i in 0..3 {
+            mem.store(crate::memory::MemoryEntry {
+                key: format!("k{i}"), content: format!("rust content {i}"),
+                tag: None, stored_at: "2026".into(),
+            }).await.unwrap();
+        }
+        let t = MemorySearchTool { mem };
+        let r: serde_json::Value = serde_json::from_str(
+            &t.run(serde_json::json!({"keyword": "rust", "limit": 10})).await.unwrap()
+        ).unwrap();
+        assert_eq!(r["count"], 3);
+        assert_eq!(r["entries"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn search_tool_empty_result() {
+        let t = MemorySearchTool { mem: backend() };
+        let r: serde_json::Value = serde_json::from_str(
+            &t.run(serde_json::json!({"keyword": "nomatch"})).await.unwrap()
+        ).unwrap();
+        assert_eq!(r["count"], 0);
+    }
+
+    #[tokio::test]
+    async fn search_tool_no_args_returns_all() {
+        let mem = backend();
+        mem.store(crate::memory::MemoryEntry {
+            key: "a".into(), content: "v".into(), tag: None, stored_at: "t".into(),
+        }).await.unwrap();
+        let t = MemorySearchTool { mem };
+        let r: serde_json::Value = serde_json::from_str(
+            &t.run(serde_json::json!({})).await.unwrap()
+        ).unwrap();
+        assert_eq!(r["count"], 1);
+    }
+
+    // ── memory_delete ────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn delete_tool_removes_entry() {
+        let mem = backend();
+        mem.store(crate::memory::MemoryEntry {
+            key: "bye".into(), content: "gone".into(), tag: None, stored_at: "t".into(),
+        }).await.unwrap();
+        let t = MemoryDeleteTool { mem: mem.clone() };
+        let r: serde_json::Value = serde_json::from_str(
+            &t.run(serde_json::json!({"key": "bye"})).await.unwrap()
+        ).unwrap();
+        assert_eq!(r["success"], true);
+        assert!(mem.get("bye").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_tool_missing_key_errors() {
+        let t = MemoryDeleteTool { mem: backend() };
+        assert!(t.run(serde_json::json!({})).await.is_err());
+    }
+
+    // ── tool names and toolsets ──────────────────────────────────────────────
+
+    #[test]
+    fn tool_names() {
+        let m = backend();
+        assert_eq!(MemoryStoreTool  { mem: m.clone() }.name(), "memory_store");
+        assert_eq!(MemoryRecallTool { mem: m.clone() }.name(), "memory_recall");
+        assert_eq!(MemorySearchTool { mem: m.clone() }.name(), "memory_search");
+        assert_eq!(MemoryDeleteTool { mem: m.clone() }.name(), "memory_delete");
+    }
+
+    #[test]
+    fn tool_toolsets_are_memory() {
+        let m = backend();
+        assert_eq!(MemoryStoreTool  { mem: m.clone() }.toolset(), "memory");
+        assert_eq!(MemoryRecallTool { mem: m.clone() }.toolset(), "memory");
+        assert_eq!(MemorySearchTool { mem: m.clone() }.toolset(), "memory");
+        assert_eq!(MemoryDeleteTool { mem: m.clone() }.toolset(), "memory");
+    }
+
+    #[test]
+    fn tool_schemas_have_required_fields() {
+        let m = backend();
+        // store requires key + content
+        let store_params = MemoryStoreTool { mem: m.clone() }.schema().parameters;
+        let required = store_params["required"].as_array().unwrap();
+        assert!(required.iter().any(|v| v == "key"));
+        assert!(required.iter().any(|v| v == "content"));
+
+        // recall requires key
+        let recall_params = MemoryRecallTool { mem: m.clone() }.schema().parameters;
+        let req = recall_params["required"].as_array().unwrap();
+        assert!(req.iter().any(|v| v == "key"));
+    }
+}

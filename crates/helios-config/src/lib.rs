@@ -211,3 +211,243 @@ impl Config {
             .unwrap_or_else(|_| self.base_url.clone())
     }
 }
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── Config::default ──────────────────────────────────────────────────────
+
+    #[test]
+    fn default_config_has_sane_values() {
+        let c = Config::default();
+        assert_eq!(c.max_iterations, 50);
+        assert_eq!(c.max_tokens, 8192);
+        assert!(c.provider.is_empty());
+        assert!(c.model.is_empty());
+        assert!(c.api_key.is_empty());
+    }
+
+    #[test]
+    fn default_modules_tools_on_rest_off() {
+        let m = ModuleConfig::default();
+        assert!(m.tools, "tools should be on by default");
+        assert!(!m.memory);
+        assert!(!m.skills);
+        assert!(!m.mcp);
+        assert!(!m.cron);
+        assert!(!m.gateway);
+    }
+
+    #[test]
+    fn default_memory_config_is_sqlite() {
+        let m = MemoryConfig::default();
+        assert_eq!(m.backend, MemoryBackend::Sqlite);
+        assert!(m.path.is_empty());
+    }
+
+    // ── TOML deserialization ─────────────────────────────────────────────────
+
+    #[test]
+    fn deserialize_minimal_config() {
+        let toml = r#"
+provider = "anthropic"
+model    = "claude-opus-4-5"
+api_key  = "sk-test"
+"#;
+        let c: Config = toml::from_str(toml).unwrap();
+        assert_eq!(c.provider, "anthropic");
+        assert_eq!(c.model, "claude-opus-4-5");
+        assert_eq!(c.api_key, "sk-test");
+        // defaults should apply for unset fields
+        assert_eq!(c.max_iterations, 50);
+        assert_eq!(c.max_tokens, 8192);
+    }
+
+    #[test]
+    fn deserialize_with_modules_section() {
+        let toml = r#"
+[modules]
+tools   = true
+memory  = true
+skills  = false
+mcp     = true
+cron    = false
+gateway = false
+"#;
+        let c: Config = toml::from_str(toml).unwrap();
+        assert!(c.modules.tools);
+        assert!(c.modules.memory);
+        assert!(!c.modules.skills);
+        assert!(c.modules.mcp);
+    }
+
+    #[test]
+    fn deserialize_with_memory_section_sqlite() {
+        let toml = r#"
+[memory]
+backend = "sqlite"
+path    = ""
+"#;
+        let c: Config = toml::from_str(toml).unwrap();
+        assert_eq!(c.memory.backend, MemoryBackend::Sqlite);
+    }
+
+    #[test]
+    fn deserialize_with_memory_section_obsidian() {
+        let toml = r#"
+[memory]
+backend = "obsidian"
+path    = "/home/user/vault"
+"#;
+        let c: Config = toml::from_str(toml).unwrap();
+        assert_eq!(c.memory.backend, MemoryBackend::Obsidian);
+        assert_eq!(c.memory.path, "/home/user/vault");
+    }
+
+    #[test]
+    fn deserialize_with_memory_section_external() {
+        let toml = r#"
+[memory]
+backend = "external"
+path    = "python3 /my/backend.py"
+"#;
+        let c: Config = toml::from_str(toml).unwrap();
+        assert_eq!(c.memory.backend, MemoryBackend::External);
+        assert_eq!(c.memory.path, "python3 /my/backend.py");
+    }
+
+    #[test]
+    fn deserialize_custom_iterations_and_tokens() {
+        let toml = "max_iterations = 10\nmax_tokens = 4096\n";
+        let c: Config = toml::from_str(toml).unwrap();
+        assert_eq!(c.max_iterations, 10);
+        assert_eq!(c.max_tokens, 4096);
+    }
+
+    #[test]
+    fn deserialize_empty_toml_uses_defaults() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c.max_iterations, 50);
+        assert_eq!(c.max_tokens, 8192);
+        assert!(c.modules.tools);
+    }
+
+    // ── Serialization roundtrip ──────────────────────────────────────────────
+
+    #[test]
+    fn config_serializes_and_deserializes() {
+        let mut c = Config::default();
+        c.provider = "anthropic".into();
+        c.model    = "claude-3".into();
+        c.modules.memory = true;
+        c.memory.backend = MemoryBackend::Obsidian;
+        c.memory.path    = "/vault".into();
+
+        let text = toml::to_string(&c).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+
+        assert_eq!(back.provider, "anthropic");
+        assert_eq!(back.model, "claude-3");
+        assert!(back.modules.memory);
+        assert_eq!(back.memory.backend, MemoryBackend::Obsidian);
+        assert_eq!(back.memory.path, "/vault");
+    }
+
+    // ── effective_* with env var overrides ───────────────────────────────────
+    // Note: env var tests use a temporary override strategy since we can't
+    // easily remove env vars in all Rust test environments. We test the
+    // fallback (from config) path instead.
+
+    #[test]
+    fn effective_provider_falls_back_to_config() {
+        // Only testable if HELIOS_PROVIDER is not set in the test env
+        // We test the field is returned correctly
+        let mut c = Config::default();
+        c.provider = "bedrock".into();
+        // If HELIOS_PROVIDER not set, returns from config
+        if std::env::var("HELIOS_PROVIDER").is_err() {
+            assert_eq!(c.effective_provider(), "bedrock");
+        }
+    }
+
+    #[test]
+    fn effective_model_falls_back_to_config() {
+        let mut c = Config::default();
+        c.model = "gpt-4o".into();
+        if std::env::var("HELIOS_MODEL").is_err() {
+            assert_eq!(c.effective_model(), "gpt-4o");
+        }
+    }
+
+    #[test]
+    fn effective_api_key_falls_back_to_config() {
+        let mut c = Config::default();
+        c.api_key = "my-key".into();
+        // Only falls back if none of the env vars are set
+        let env_keys = ["HELIOS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"];
+        if env_keys.iter().all(|k| std::env::var(k).is_err()) {
+            assert_eq!(c.effective_api_key(), "my-key");
+        }
+    }
+
+    #[test]
+    fn effective_base_url_falls_back_to_config() {
+        let mut c = Config::default();
+        c.base_url = "http://localhost:11434".into();
+        if std::env::var("HELIOS_BASE_URL").is_err() {
+            assert_eq!(c.effective_base_url(), "http://localhost:11434");
+        }
+    }
+
+    #[test]
+    fn effective_api_key_empty_when_nothing_set() {
+        let c = Config::default(); // api_key = ""
+        let env_keys = ["HELIOS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"];
+        if env_keys.iter().all(|k| std::env::var(k).is_err()) {
+            assert_eq!(c.effective_api_key(), "");
+        }
+    }
+
+    // ── MemoryBackend equality ───────────────────────────────────────────────
+
+    #[test]
+    fn memory_backend_eq() {
+        assert_eq!(MemoryBackend::Sqlite,   MemoryBackend::Sqlite);
+        assert_eq!(MemoryBackend::Obsidian, MemoryBackend::Obsidian);
+        assert_eq!(MemoryBackend::External, MemoryBackend::External);
+        assert_ne!(MemoryBackend::Sqlite,   MemoryBackend::Obsidian);
+    }
+
+    #[test]
+    fn memory_backend_default_is_sqlite() {
+        assert_eq!(MemoryBackend::default(), MemoryBackend::Sqlite);
+    }
+
+    // ── helios_home ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn helios_home_returns_path() {
+        // Just check it returns something non-empty
+        let home = helios_home();
+        assert!(!home.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn helios_home_uses_env_var_when_set() {
+        std::env::set_var("HELIOS_HOME", "/tmp/test_helios_home_xyz");
+        let home = helios_home();
+        assert_eq!(home, std::path::PathBuf::from("/tmp/test_helios_home_xyz"));
+        std::env::remove_var("HELIOS_HOME");
+    }
+
+    #[test]
+    fn helios_home_without_env_ends_with_helios() {
+        if std::env::var("HELIOS_HOME").is_err() {
+            let home = helios_home();
+            assert!(home.ends_with(".helios"), "expected path ending with .helios, got {:?}", home);
+        }
+    }
+}

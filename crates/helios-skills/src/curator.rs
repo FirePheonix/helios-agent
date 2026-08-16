@@ -123,8 +123,114 @@ impl Curator {
         }
         let dest = self.archive_dir.join(path.file_name().unwrap_or_default());
         match tokio::fs::rename(path, &dest).await {
-            Ok(()) => info!("archived skill '{}' → {:?}", name, dest),
+            Ok(()) => info!("archived skill '{}' -> {:?}", name, dest),
             Err(e) => warn!("failed to archive skill '{}': {e}", name),
         }
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── UsageMap ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn record_use_increments_count() {
+        let mut u = UsageMap::default();
+        u.record_use("skill-a");
+        u.record_use("skill-a");
+        u.record_use("skill-a");
+        assert_eq!(u.0["skill-a"].use_count, 3);
+    }
+
+    #[test]
+    fn record_use_sets_last_used_timestamp() {
+        let mut u = UsageMap::default();
+        u.record_use("skill-b");
+        let ts = u.0["skill-b"].last_used.as_deref().expect("should have timestamp");
+        // timestamp should be parseable as RFC3339
+        let parsed = ts.parse::<DateTime<Utc>>();
+        assert!(parsed.is_ok(), "last_used should be valid RFC3339: {ts}");
+    }
+
+    #[test]
+    fn record_use_new_entry_starts_at_one() {
+        let mut u = UsageMap::default();
+        u.record_use("new-skill");
+        assert_eq!(u.0["new-skill"].use_count, 1);
+    }
+
+    #[test]
+    fn days_since_use_returns_none_for_unknown_skill() {
+        let u = UsageMap::default();
+        assert!(u.days_since_use("ghost").is_none());
+    }
+
+    #[test]
+    fn days_since_use_never_used_returns_none() {
+        let mut u = UsageMap::default();
+        u.0.insert("no-use".into(), UsageRecord { last_used: None, use_count: 0 });
+        assert!(u.days_since_use("no-use").is_none());
+    }
+
+    #[test]
+    fn days_since_use_just_used_returns_zero() {
+        let mut u = UsageMap::default();
+        u.record_use("fresh");
+        let days = u.days_since_use("fresh").expect("should have value");
+        assert_eq!(days, 0, "just used should be 0 days ago");
+    }
+
+    #[test]
+    fn days_since_use_old_timestamp() {
+        let mut u = UsageMap::default();
+        // Set a timestamp 100 days ago
+        let old = Utc::now() - chrono::Duration::days(100);
+        u.0.insert("old".into(), UsageRecord {
+            last_used: Some(old.to_rfc3339()),
+            use_count: 1,
+        });
+        let days = u.days_since_use("old").expect("should have value");
+        assert!(days >= 99 && days <= 101, "expected ~100 days, got {days}");
+    }
+
+    #[test]
+    fn days_since_use_invalid_timestamp_returns_none() {
+        let mut u = UsageMap::default();
+        u.0.insert("bad-ts".into(), UsageRecord {
+            last_used: Some("not-a-timestamp".into()),
+            use_count: 1,
+        });
+        assert!(u.days_since_use("bad-ts").is_none());
+    }
+
+    #[test]
+    fn multiple_skills_tracked_independently() {
+        let mut u = UsageMap::default();
+        u.record_use("a");
+        u.record_use("a");
+        u.record_use("b");
+        assert_eq!(u.0["a"].use_count, 2);
+        assert_eq!(u.0["b"].use_count, 1);
+        assert!(u.0.get("c").is_none());
+    }
+
+    #[test]
+    fn usage_record_default() {
+        let r = UsageRecord::default();
+        assert_eq!(r.use_count, 0);
+        assert!(r.last_used.is_none());
+    }
+
+    // ── Curator thresholds ──────────────────────────────────────────────────
+
+    #[test]
+    fn curator_default_thresholds() {
+        let c = Curator::default();
+        assert_eq!(c.stale_days, 30);
+        assert_eq!(c.archive_days, 90);
     }
 }
