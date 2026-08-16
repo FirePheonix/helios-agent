@@ -563,6 +563,7 @@ async fn main() -> anyhow::Result<()> {
             store:    store.clone(),
             config:   loop_cfg.clone(),
             budget,
+            tools:    tools.clone_router(), // child inherits parent's tools
         }));
     }
 

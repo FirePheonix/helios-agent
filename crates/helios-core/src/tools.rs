@@ -214,6 +214,29 @@ impl ToolRouter {
             output_limits: self.output_limits.clone(),
         }
     }
+
+    /// Create a new router containing only tools whose names satisfy the predicate.
+    /// Used by `DelegateTaskTool` to give child agents a restricted toolset.
+    pub fn clone_with_filter<F>(&self, mut keep: F) -> Self
+    where
+        F: FnMut(&str) -> bool,
+    {
+        let filtered_tools: Vec<Arc<dyn Tool>> = self.tools.iter()
+            .filter(|t| keep(t.name()))
+            .cloned()
+            .collect();
+        let filtered_limits: HashMap<String, usize> = self.output_limits.iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        Self {
+            tools:         filtered_tools,
+            avail_cache:   RwLock::new(HashMap::new()),
+            avail_ttl:     self.avail_ttl,
+            avail_grace:   self.avail_grace,
+            output_limits: filtered_limits,
+        }
+    }
 }
 
 impl Default for ToolRouter {

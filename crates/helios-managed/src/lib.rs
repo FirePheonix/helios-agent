@@ -2,21 +2,26 @@
 //!
 //! # The `delegate_task` tool
 //!
-//! The agent can call `delegate_task` to spin up a focused child agent
-//! for a specific subtask. The child:
+//! The agent can call `delegate_task` to spin up a focused child agent for a
+//! specific subtask. The child:
 //! - Gets its own isolated session (fresh UUID, fresh history)
 //! - Shares the same provider (same API credentials)
-//! - Has a restricted tool set (only tools the parent allows)
+//! - **Inherits the parent's tool router by default** — child can use all
+//!   tools the parent has. Override with `allowed_tools` to restrict.
 //! - Is bounded by an `IterationBudget` capped at a fraction of the parent's remaining
-//!
-//! The child runs synchronously inside the parent's tool dispatch and its
-//! final response is returned as the tool result.
 //!
 //! # IterationBudget
 //!
 //! A shared atomic counter prevents child agents from consuming the entire
 //! session budget while the parent waits. When the budget hits zero, the
 //! child stops cleanly and returns whatever it has so far.
+//!
+//! # Tool inheritance
+//!
+//! By default the child receives a `clone_router()` of the parent's tool set.
+//! Pass `allowed_tools: ["terminal", "read_file"]` to restrict to a specific
+//! subset. This is important for sub-agents doing research (should not have
+//! write_file) or review (should not have terminal).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,16 +31,12 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use helios_core::{
-    Agent, AgentEvent, LoopConfig, Provider, Session, SessionStore, ToolRouter, Tool, ToolSchema,
+    Agent, AgentEvent, LoopConfig, Provider, Session, SessionStore,
+    ToolRouter, Tool, ToolSchema,
 };
 
-// ── IterationBudget ─────────────────────────────────────────────────────────
+// ── IterationBudget ──────────────────────────────────────────────────────────
 
-/// Shared iteration counter between parent and child agents.
-///
-/// When the parent creates a child, it allocates a slice of its remaining
-/// budget. Both share the same `Arc<IterationBudget>` instance, so every
-/// iteration consumed by the child reduces the parent's available budget.
 #[derive(Debug)]
 pub struct IterationBudget {
     remaining: AtomicUsize,
@@ -67,6 +68,8 @@ pub struct DelegateTaskTool {
     pub store:    Arc<SessionStore>,
     pub config:   LoopConfig,
     pub budget:   Arc<IterationBudget>,
+    /// The parent's full tool router — child inherits from this.
+    pub tools:    ToolRouter,
 }
 
 #[async_trait]
@@ -78,10 +81,10 @@ impl Tool for DelegateTaskTool {
         ToolSchema {
             name: "delegate_task".into(),
             description:
-                "Delegate a focused subtask to a child agent. The child gets its own \
-                 session, runs the task, and returns the result. Use for well-scoped \
-                 subtasks that benefit from a clean context: research, code review, \
-                 data extraction, summarization."
+                "Delegate a focused subtask to a child agent with its own session. \
+                 The child inherits all tools by default — restrict with allowed_tools. \
+                 Use for well-scoped subtasks: research, code review, data extraction, \
+                 summarization. Returns the child's final response."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -97,7 +100,12 @@ impl Tool for DelegateTaskTool {
                     },
                     "system_prompt": {
                         "type":        "string",
-                        "description": "Optional custom system prompt for the child (default: generic assistant)"
+                        "description": "Optional custom system prompt for the child"
+                    },
+                    "allowed_tools": {
+                        "type":        "array",
+                        "items":       { "type": "string" },
+                        "description": "Restrict child to these tool names only. Empty = inherit all parent tools."
                     }
                 },
                 "required": ["task"]
@@ -112,6 +120,9 @@ impl Tool for DelegateTaskTool {
         let system_prompt = args["system_prompt"].as_str()
             .unwrap_or("You are a focused AI assistant. Complete the given task concisely.")
             .to_owned();
+        let allowed_tools: Vec<String> = args["allowed_tools"].as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
 
         // Check parent budget
         let parent_remaining = self.budget.remaining();
@@ -124,19 +135,29 @@ impl Tool for DelegateTaskTool {
         // Child gets min(child_budget_cap, parent_remaining / 2) iterations
         let child_budget = child_budget_cap.min(parent_remaining / 2).max(1);
 
-        info!("delegating task to child agent (budget={child_budget}): {}",
-              &task[..task.len().min(100)]);
+        info!(
+            "delegating task (budget={child_budget}, tools={:?}): {}",
+            if allowed_tools.is_empty() { "all".to_owned() } else { allowed_tools.join(",") },
+            &task[..task.len().min(100)],
+        );
+
+        // Build child tool router
+        let child_tools = if allowed_tools.is_empty() {
+            // Inherit all parent tools
+            self.tools.clone_router()
+        } else {
+            // Restricted subset
+            self.tools.clone_with_filter(|name| allowed_tools.contains(&name.to_owned()))
+        };
 
         // Build child session
-        let child_session_id = uuid::Uuid::new_v4().to_string();
         let mut child_session = Session::new(system_prompt, &self.config.model);
-        child_session.id = child_session_id.clone();
-
-        // Child tool router is empty by default — parent controls what child can use
-        let child_tools = ToolRouter::new();
+        let child_session_id = child_session.id.clone();
+        let _ = child_session_id; // used in logging below
 
         let child_config = LoopConfig {
-            max_iterations: child_budget,
+            max_iterations:  child_budget,
+            iteration_grace: false, // child has fixed budget
             ..self.config.clone()
         };
 
@@ -147,16 +168,12 @@ impl Tool for DelegateTaskTool {
             child_config,
         );
 
-        // Extract the interrupt handle before the mutable borrow in run()
         let child_interrupt = child_agent.interrupt.clone();
-
-        // Run the child
         let mut response_text = String::new();
-        let mut error_text: Option<String> = None;
+        let mut error_text:    Option<String> = None;
         let budget_ref = self.budget.clone();
 
         let result = child_agent.run(&mut child_session, task, &mut |event| {
-            // Consume parent budget on each child turn-complete
             match &event {
                 AgentEvent::TurnComplete { .. } => {
                     if !budget_ref.consume() {
@@ -164,12 +181,8 @@ impl Tool for DelegateTaskTool {
                         child_interrupt.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
-                AgentEvent::Done { text } => {
-                    response_text = text.clone();
-                }
-                AgentEvent::Error { message } => {
-                    error_text = Some(message.clone());
-                }
+                AgentEvent::Done { text } => { response_text = text.clone(); }
+                AgentEvent::Error { message } => { error_text = Some(message.clone()); }
                 _ => {}
             }
         }).await;
@@ -177,8 +190,10 @@ impl Tool for DelegateTaskTool {
         match result {
             Ok(text) => {
                 let final_text = if !text.is_empty() { text } else { response_text };
-                info!("child agent completed, {} tokens used",
-                      child_session.input_tokens + child_session.output_tokens);
+                info!(
+                    "child agent completed: {} in + {} out tokens",
+                    child_session.input_tokens, child_session.output_tokens
+                );
                 Ok(serde_json::json!({
                     "result":        final_text,
                     "input_tokens":  child_session.input_tokens,
