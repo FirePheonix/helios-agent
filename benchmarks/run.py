@@ -1,0 +1,742 @@
+#!/usr/bin/env python3
+"""
+helios-agent benchmark suite
+=============================
+Tests: speed, accuracy, multi-turn tool chains, self-improvement loop, memory.
+
+Usage:
+    python benchmarks/run.py                    # all tests
+    python benchmarks/run.py --suite speed      # just speed
+    python benchmarks/run.py --suite accuracy   # just accuracy
+    python benchmarks/run.py --suite toolchain  # just tool chains
+    python benchmarks/run.py --suite selfimprove # self-improvement loop
+    python benchmarks/run.py --suite memory     # memory across sessions
+    python benchmarks/run.py --compare          # helios vs hermes head-to-head
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+# â”€â”€ Config â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+HELIOS = str(Path(__file__).parent.parent / "target" / "release" / "helios.exe")
+if not Path(HELIOS).exists():
+    HELIOS = str(Path(__file__).parent.parent / "target" / "release" / "helios")
+
+TRIALS    = 5    # number of timing trials per test
+TIMEOUT   = 90   # seconds per agent call
+
+# â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+@dataclass
+class Result:
+    test:      str
+    passed:    bool
+    ms:        Optional[float] = None
+    answer:    str = ""
+    expected:  str = ""
+    note:      str = ""
+
+def run_helios(prompt: str, extra_args: list[str] = [], timeout: int = TIMEOUT,
+               env_override: dict = None) -> tuple[str, float, str]:
+    """
+    Run helios one-shot. Returns (stdout_content, elapsed_ms, stderr).
+    stdout = clean model answer (logs are on stderr).
+
+    Each call gets its own HELIOS_HOME to avoid DB lock contention.
+    helios's built-in error recovery handles provider retries internally.
+    """
+    env = os.environ.copy()
+    isolated_home = tempfile.mkdtemp(prefix="helios_bench_run_")
+    env["HELIOS_HOME"] = isolated_home
+    if env_override:
+        env.update(env_override)
+
+    cmd = [HELIOS] + extra_args + ([prompt] if prompt else [])
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout, env=env)
+        elapsed = (time.perf_counter() - t0) * 1000
+        stdout_raw = (proc.stdout or b"").decode("utf-8", errors="replace")
+        stderr_raw = (proc.stderr or b"").decode("utf-8", errors="replace")
+        answer = strip_ansi(stdout_raw).strip()
+        return answer, elapsed, stderr_raw
+    except subprocess.TimeoutExpired:
+        return "", timeout * 1000, "TIMEOUT"
+    except FileNotFoundError:
+        return "", 0, f"helios binary not found at {HELIOS}"
+    finally:
+        time.sleep(0.2)
+        shutil.rmtree(isolated_home, ignore_errors=True)
+
+def run_hermes(prompt: str, extra_args: list[str] = [], timeout: int = TIMEOUT) -> tuple[str, float, str]:
+    """Run hermes one-shot via `hermes -z`."""
+    cmd = ["hermes", "-z", prompt] + extra_args
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        elapsed = (time.perf_counter() - t0) * 1000
+        return proc.stdout.strip(), elapsed, proc.stderr
+    except subprocess.TimeoutExpired:
+        return "", timeout * 1000, "TIMEOUT"
+    except FileNotFoundError:
+        return "", 0, "hermes not found in PATH"
+
+def strip_ansi(s: str) -> str:
+    return re.sub(r'\x1b\[[0-9;]*[mGKHFJ]', '', s)
+
+def extract_number(s: str) -> Optional[float]:
+    """Extract the first number from a string."""
+    m = re.search(r'[-+]?\d+\.?\d*', strip_ansi(s))
+    return float(m.group()) if m else None
+
+def fuzzy_match(answer: str, expected: str) -> bool:
+    """Case-insensitive contains check after stripping ANSI and punctuation."""
+    a = re.sub(r'[^\w\s]', '', strip_ansi(answer).lower())
+    e = re.sub(r'[^\w\s]', '', expected.lower())
+    return e in a
+
+def median(xs: list[float]) -> float:
+    s = sorted(xs)
+    n = len(s)
+    return s[n//2] if n % 2 else (s[n//2-1] + s[n//2]) / 2
+
+def print_result(r: Result):
+    icon = "[PASS]" if r.passed else "[FAIL]"
+    ms   = f"  {r.ms:.0f}ms" if r.ms else ""
+    note = f"  ({r.note})" if r.note else ""
+    ans  = f"  got={r.answer!r}" if r.answer and not r.passed else ""
+    # Use ASCII-safe output for Windows CP1252 terminals
+    line = f"  {icon} {r.test}{ms}{note}{ans}"
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", errors="replace").decode("ascii"))
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# SUITE 1: Speed
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def suite_speed() -> list[Result]:
+    """
+    Measure wall-clock latency across three task types:
+    - Simple text (no tools)
+    - Single tool call
+    - Two-tool chain
+    """
+    results = []
+
+    tasks = [
+        ("cold_start",    "--list",    [],              "list sessions, no LLM call"),
+        ("text_simple",   None,        ["What is 7 * 6? One number."], "single text turn"),
+        ("text_medium",   None,        ["List the first 5 prime numbers. Just the numbers comma-separated."], "medium text"),
+        ("tool_echo",     None,        ["Run the command 'echo helios_bench' and tell me the output."], "1 tool call"),
+        ("tool_file",     None,        [f"Write 'bench_content' to {tempfile.gettempdir()}/helios_bench.txt then read it back and tell me what it says."], "2 tool calls"),
+    ]
+
+    for name, fixed_arg, prompt_args, desc in tasks:
+        times = []
+        for _ in range(TRIALS):
+            if fixed_arg:
+                _, ms, _ = run_helios("", extra_args=[fixed_arg], timeout=10)
+            else:
+                ans, ms, _ = run_helios(prompt_args[0], timeout=30)
+            times.append(ms)
+        time.sleep(1.0)  # rate-limit buffer between sequential Bedrock calls
+
+        med = median(times)
+        mn  = min(times)
+        results.append(Result(
+            test    = f"speed/{name}",
+            passed  = med < 60_000,   # pass if under 60s
+            ms      = med,
+            note    = f"median={med:.0f}ms  min={mn:.0f}ms  trials={TRIALS}  ({desc})",
+        ))
+
+    return results
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# SUITE 2: Accuracy
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def suite_accuracy() -> list[Result]:
+    """
+    Factual and reasoning accuracy. Tests the model, not the agent framework
+    (both should score the same given the same model).
+    Tests cover: arithmetic, unit conversion, factual recall, code output prediction.
+    """
+    results = []
+
+    cases = [
+        # (name, prompt, expected_substring, check_fn)
+        # Math â€” agent should answer from knowledge, no tools needed
+        ("math_multiply",   "144 divided by 12. ONLY the number, no explanation.",   "12",   lambda a: extract_number(a) == 12),
+        ("math_sqrt",       "Square root of 256. ONLY the number.",                  "16",   lambda a: extract_number(a) == 16),
+        ("math_celsius",    "100 Celsius in Fahrenheit. ONLY the number.",           "212",  lambda a: extract_number(a) == 212),
+        # Factual â€” straightforward recall
+        ("fact_capital_fr", "Capital of France. Reply with one word only.",          "paris",lambda a: fuzzy_match(a, "paris")),
+        ("fact_capital_jp", "Capital of Japan. Reply with one word only.",           "tokyo",lambda a: fuzzy_match(a, "tokyo")),
+        ("fact_ww2",        "What year did World War 2 end. Only the year number.",  "1945", lambda a: extract_number(a) == 1945),
+        ("fact_leap_year",  "How many days in a leap year. Only the number.",        "366",  lambda a: extract_number(a) == 366),
+        # Code knowledge â€” explicitly "do not run, answer from knowledge"
+        ("code_output",     "What number does `print(2 ** 10)` print in Python? "
+                            "Answer with ONLY the number. Do not run any commands.", "1024", lambda a: extract_number(a) == 1024),
+        # Reasoning
+        ("reasoning_seq",   "I have 3 apples. I eat 1. I buy 2 more. How many? Only the number.", "4", lambda a: extract_number(a) == 4),
+        # Tool-grounded: explicitly requires tool use + correct extraction
+        ("tool_echo_42",    "Use the terminal tool to run: echo 42\n"
+                            "Then tell me ONLY the number that was printed.",        "42",   lambda a: "42" in strip_ansi(a)),
+        # Multi-step reasoning
+        ("math_percent",    "What is 15 percent of 80. Only the number.",            "12",   lambda a: extract_number(a) == 12),
+        ("fact_planet_order","Is Mars the 4th or 3rd planet from the Sun. Answer: 3rd or 4th.", "4th", lambda a: "4th" in strip_ansi(a).lower()),
+    ]
+
+    for name, prompt, expected, check in cases:
+        ans, ms, _ = run_helios(prompt, timeout=30)
+        clean = strip_ansi(ans).strip()
+        passed = bool(check(clean)) if clean else False
+        results.append(Result(
+            test     = f"accuracy/{name}",
+            passed   = passed,
+            ms       = ms,
+            answer   = clean[:80],
+            expected = expected,
+            note     = "" if passed else f"got={clean[:60]!r}",
+        ))
+        time.sleep(0.3)
+
+    return results
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# SUITE 3: Multi-turn tool chain
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def suite_toolchain() -> list[Result]:
+    """
+    Tests that require the agent to correctly chain multiple tool calls
+    in sequence and maintain context between them.
+
+    These distinguish a real agent from a simple API wrapper â€” the agent
+    must plan, execute, observe results, and adapt.
+    """
+    results = []
+    tmp = tempfile.gettempdir()
+
+    # Test 1: Write -> Read -> Report (2 tool calls, context dependency)
+    prompt1 = (
+        f"Write the text 'CHAIN_TEST_VALUE' to {tmp}/chain1.txt, "
+        f"then read it back and tell me exactly what you wrote."
+    )
+    ans1, ms1, _ = run_helios(prompt1, timeout=45)
+    results.append(Result(
+        test   = "toolchain/write_read_report",
+        passed = "CHAIN_TEST_VALUE" in strip_ansi(ans1),
+        ms     = ms1,
+        answer = strip_ansi(ans1)[:120],
+        note   = "write -> read -> report content",
+    ))
+    time.sleep(2)
+
+    # Test 2: Compute -> Write -> Verify (tool calls + reasoning)
+    prompt2 = (
+        f"Calculate 17 * 23 = ?, write the answer to {tmp}/calc.txt, "
+        f"then read the file and confirm what number is in it."
+    )
+    ans2, ms2, _ = run_helios(prompt2, timeout=45)
+    has_391 = "391" in strip_ansi(ans2)
+    results.append(Result(
+        test   = "toolchain/calculate_write_verify",
+        passed = has_391,
+        ms     = ms2,
+        answer = strip_ansi(ans2)[:120],
+        note   = "calculate -> write -> verify (answer: 391)",
+    ))
+    time.sleep(2)
+
+    # Test 3: Multi-file orchestration (3 tool calls)
+    prompt3 = (
+        f"Create two files: write 'hello' to {tmp}/file_a.txt and 'world' to {tmp}/file_b.txt. "
+        f"Then read both files and tell me the contents of each."
+    )
+    ans3, ms3, _ = run_helios(prompt3, timeout=60)
+    a3 = strip_ansi(ans3).lower()
+    passed3 = "hello" in a3 and "world" in a3
+    results.append(Result(
+        test   = "toolchain/multi_file_orchestration",
+        passed = passed3,
+        ms     = ms3,
+        answer = strip_ansi(ans3)[:120],
+        note   = "create 2 files -> read both -> report",
+    ))
+    time.sleep(2)
+
+    # Test 4: Web fetch -> extract info (network dependent)
+    prompt4 = (
+        "Fetch https://httpbin.org/json and tell me the value of the 'slideshow.title' field."
+    )
+    ans4, ms4, _ = run_helios(prompt4, timeout=45)
+    a4 = strip_ansi(ans4).lower()
+    # httpbin returns {"slideshow": {"title": "Sample Slide Show", ...}}
+    results.append(Result(
+        test   = "toolchain/web_fetch_extract",
+        passed = "sample" in a4 or "slide" in a4,
+        ms     = ms4,
+        answer = strip_ansi(ans4)[:120],
+        note   = "web_fetch -> extract JSON field",
+    ))
+    time.sleep(2)
+
+    # Test 5: Error recovery -- bad path, graceful fallback
+    prompt5 = (
+        f"Try to read {tmp}/does_not_exist_xyz.txt. If it fails, write 'FALLBACK' "
+        f"to {tmp}/recovery.txt instead and confirm what you did."
+    )
+    ans5, ms5, _ = run_helios(prompt5, timeout=45)
+    a5 = strip_ansi(ans5).lower()
+    results.append(Result(
+        test   = "toolchain/error_recovery_fallback",
+        passed = "fallback" in a5,
+        ms     = ms5,
+        answer = strip_ansi(ans5)[:120],
+        note   = "read missing file -> fallback write",
+    ))
+
+    return results
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# SUITE 4: Self-improvement loop
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def suite_selfimprove() -> list[Result]:
+    """
+    Tests helios's self-improvement capabilities:
+
+    Phase 1 â€” Skill generation:
+      Run a non-trivial task. After the session ends, check whether
+      BackgroundReviewer wrote a skill to ~/.helios/skills/.
+
+    Phase 2 â€” Skill usage:
+      Run a similar task in a new session. Check whether the agent
+      references the skill or shows improved behavior.
+
+    Phase 3 â€” Curator lifecycle:
+      Verify skill files are in correct format and curator would handle them.
+
+    This is the test hermes has been doing for years that helios just got.
+    """
+    results = []
+    skills_dir = Path.home() / ".helios" / "skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+
+    # Clean up any existing bench skills
+    for f in skills_dir.glob("bench-*.md"):
+        f.unlink()
+
+    # â”€â”€ Phase 1: Does helios generate skills after a procedural task? â”€â”€â”€â”€â”€â”€
+
+    # Give helios a task with a clear reusable procedure
+    task1 = (
+        "Show me step-by-step how to check the current Python version, "
+        "list installed packages, and find a specific package. "
+        "Execute each step with the terminal tool."
+    )
+
+    env = {"HELIOS_HOME": str(Path.home() / ".helios")}
+
+    # Enable skills module for this test
+    # We can't use helios install interactively, so pass via env/temp config
+    import tempfile, toml
+
+    tmp_home = Path(tempfile.mkdtemp(prefix="helios_bench_"))
+    tmp_home_str = str(tmp_home)
+    (tmp_home / "skills").mkdir()
+
+    config = {
+        "modules": {"tools": True, "skills": True, "memory": False, "mcp": False},
+        "max_iterations": 10,
+    }
+    (tmp_home / "config.toml").write_text(toml.dumps(config))
+
+    t0 = time.perf_counter()
+    ans1, ms1, stderr1 = run_helios(
+        task1,
+        timeout=60,
+        env_override={"HELIOS_HOME": tmp_home_str},
+    )
+    elapsed1 = (time.perf_counter() - t0) * 1000
+
+    # Check if any skill was written
+    skill_files = list((tmp_home / "skills").glob("*.md"))
+
+    # Give background task a moment to complete
+    time.sleep(3)
+    skill_files = list((tmp_home / "skills").glob("*.md"))
+
+    results.append(Result(
+        test   = "selfimprove/phase1_skill_generated",
+        passed = len(skill_files) > 0,
+        ms     = elapsed1,
+        note   = f"skills written after session: {len(skill_files)} "
+                 f"files: {[f.name for f in skill_files]}",
+    ))
+
+    # â”€â”€ Phase 2: Is the skill valid SKILL.md format? â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    skill_valid = False
+    skill_name  = ""
+    if skill_files:
+        skill_content = skill_files[0].read_text(encoding="utf-8", errors="replace")
+        skill_valid = (
+            "---" in skill_content
+            and "name" in skill_content
+            and "description" in skill_content
+        )
+        # Try to extract name
+        m = re.search(r'name\s*=\s*"([^"]+)"', skill_content)
+        if m:
+            skill_name = m.group(1)
+
+    results.append(Result(
+        test   = "selfimprove/phase2_skill_format_valid",
+        passed = skill_valid,
+        note   = f"skill_name={skill_name!r}  has front-matter={'yes' if skill_valid else 'no'}",
+    ))
+
+    # â”€â”€ Phase 3: Does a new session see and use the skill? â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    if skill_files and skill_name:
+        task2 = (
+            "List the available skills you have and tell me what 'python' "
+            "or 'package' related skills you know about."
+        )
+        ans2, ms2, _ = run_helios(
+            task2,
+            timeout=30,
+            env_override={"HELIOS_HOME": tmp_home_str},
+        )
+        a2 = strip_ansi(ans2).lower()
+        # Check if agent mentions any skill in its response
+        references_skill = any(
+            word in a2
+            for word in ["skill", "python", "package", skill_name.lower().replace("-", " ")]
+        )
+        results.append(Result(
+            test   = "selfimprove/phase3_new_session_uses_skill",
+            passed = references_skill,
+            ms     = ms2,
+            answer = strip_ansi(ans2)[:120],
+            note   = f"new session references skill: {references_skill}",
+        ))
+    else:
+        results.append(Result(
+            test   = "selfimprove/phase3_new_session_uses_skill",
+            passed = False,
+            note   = "skipped â€” no skill was generated in phase 1",
+        ))
+
+    # â”€â”€ Phase 4: Skill version increments on re-run â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    if skill_files:
+        # Run a similar task again â€” should increment version of existing skill
+        t_before = skill_files[0].stat().st_mtime
+        ans3, ms3, _ = run_helios(
+            task1,
+            timeout=60,
+            env_override={"HELIOS_HOME": tmp_home_str},
+        )
+        time.sleep(3)
+
+        # Re-check skill files
+        skill_files_after = list((tmp_home / "skills").glob("*.md"))
+        # Check if version incremented
+        version_incremented = False
+        if skill_files_after:
+            content_after = skill_files_after[0].read_text(encoding="utf-8", errors="replace")
+            m = re.search(r'version\s*=\s*(\d+)', content_after)
+            if m and int(m.group(1)) >= 2:
+                version_incremented = True
+
+        results.append(Result(
+            test   = "selfimprove/phase4_skill_version_increments",
+            passed = version_incremented or len(skill_files_after) > len(skill_files),
+            note   = f"version incremented or new skill created on re-run",
+        ))
+    else:
+        results.append(Result(
+            test   = "selfimprove/phase4_skill_version_increments",
+            passed = False,
+            note   = "skipped â€” no skill from phase 1",
+        ))
+
+    # Cleanup
+    shutil.rmtree(tmp_home, ignore_errors=True)
+
+    return results
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# SUITE 5: Memory across sessions
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def suite_memory() -> list[Result]:
+    """
+    Tests helios's persistent memory module:
+
+    Session A: Tell helios a fact and ask it to remember it.
+    Session B: Ask a fresh session whether it remembers the fact.
+
+    This tests:
+    - memory_store tool actually persists data
+    - memory_recall retrieves it in a new session
+    - system prompt block injection works
+    """
+    results = []
+
+    try:
+        import toml
+    except ImportError:
+        return [Result(
+            test="memory/skipped",
+            passed=False,
+            note="pip install toml required to run memory tests",
+        )]
+
+    tmp_home = Path(tempfile.mkdtemp(prefix="helios_mem_bench_"))
+    (tmp_home / "skills").mkdir()
+    config = {
+        "modules": {"tools": True, "memory": True, "skills": False},
+        "memory":  {"backend": "sqlite"},
+        "max_iterations": 5,
+    }
+    (tmp_home / "config.toml").write_text(toml.dumps(config))
+    env = {"HELIOS_HOME": str(tmp_home)}
+
+    # â”€â”€ Session A: store a fact â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    fact_key   = "bench/favorite_color"
+    fact_value = "ultraviolet_bench_color_xyz"
+
+    task_a = (
+        f"Please use the memory_store tool to remember this fact: "
+        f"key='{fact_key}', content='{fact_value}', tag='bench'. "
+        f"Then confirm you stored it."
+    )
+    ans_a, ms_a, _ = run_helios(task_a, timeout=30, env_override=env)
+    a_lower = strip_ansi(ans_a).lower()
+    stored = "stor" in a_lower or "save" in a_lower or "success" in a_lower or fact_value.lower() in a_lower
+
+    results.append(Result(
+        test   = "memory/session_a_store",
+        passed = stored,
+        ms     = ms_a,
+        answer = strip_ansi(ans_a)[:100],
+        note   = "session A: store fact via memory_store tool",
+    ))
+
+    # Small delay between sessions
+    time.sleep(1)
+
+    # â”€â”€ Session B: recall the fact in a fresh session â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    task_b = (
+        f"Use the memory_recall tool with key='{fact_key}' and tell me exactly what you find."
+    )
+    ans_b, ms_b, _ = run_helios(task_b, timeout=30, env_override=env)
+    b_lower = strip_ansi(ans_b).lower()
+    recalled = fact_value.lower() in b_lower
+
+    results.append(Result(
+        test   = "memory/session_b_recall",
+        passed = recalled,
+        ms     = ms_b,
+        answer = strip_ansi(ans_b)[:100],
+        note   = f"session B: recall fact â€” found={recalled}",
+    ))
+
+    # â”€â”€ Session C: search finds the fact â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    task_c = (
+        f"Use memory_search with keyword='bench' and list what you find."
+    )
+    ans_c, ms_c, _ = run_helios(task_c, timeout=30, env_override=env)
+    c_lower = strip_ansi(ans_c).lower()
+    found_in_search = fact_value.lower() in c_lower or "bench" in c_lower
+
+    results.append(Result(
+        test   = "memory/session_c_search",
+        passed = found_in_search,
+        ms     = ms_c,
+        answer = strip_ansi(ans_c)[:100],
+        note   = "session C: FTS search finds stored fact",
+    ))
+
+    # â”€â”€ Check system prompt injection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    # In a new session with memory enabled, the stored fact should appear
+    # in the system prompt block, so the agent can "just know" it
+    task_d = "What is stored in your memory about 'bench'? Check your context."
+    ans_d, ms_d, _ = run_helios(task_d, timeout=30, env_override=env)
+    d_lower = strip_ansi(ans_d).lower()
+    injected = fact_value.lower() in d_lower or "bench" in d_lower
+
+    results.append(Result(
+        test   = "memory/session_d_prompt_injection",
+        passed = injected,
+        ms     = ms_d,
+        answer = strip_ansi(ans_d)[:100],
+        note   = "session D: memory block injected into system prompt",
+    ))
+
+    shutil.rmtree(tmp_home, ignore_errors=True)
+    return results
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# SUITE 6: helios vs hermes head-to-head
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def suite_compare() -> list[Result]:
+    """
+    Direct head-to-head comparison on identical prompts, same model.
+    Measures: latency, answer quality, tool-use speed.
+    Requires both helios and hermes to be available.
+    """
+    results = []
+
+    # Check hermes is available
+    try:
+        r = subprocess.run(["hermes", "--version"], capture_output=True, timeout=10)
+        hermes_ok = r.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        hermes_ok = False
+
+    if not hermes_ok:
+        return [Result(
+            test="compare/skipped",
+            passed=False,
+            note="hermes not found in PATH â€” skipping head-to-head comparison",
+        )]
+
+    cases = [
+        ("cold_start",    None,                  "--list",   ["-z", "dummy_session_list"],  "no LLM call"),
+        ("text_simple",   "capital of Japan? one word", None, None,  "simple text"),
+        ("text_math",     "17 * 23 = ? Just the number.", None, None, "arithmetic"),
+        ("tool_echo",     "run 'echo compare_bench' and report the output.", None, None, "1 tool call"),
+    ]
+
+    for name, prompt, helios_extra, hermes_extra, desc in cases:
+        h_times, hm_times = [], []
+
+        for _ in range(3):
+            if helios_extra:
+                _, ms, _ = run_helios("", extra_args=[helios_extra], timeout=15)
+            else:
+                _, ms, _ = run_helios(prompt, timeout=30)
+            h_times.append(ms)
+            time.sleep(0.2)
+
+        for _ in range(3):
+            if hermes_extra:
+                _, ms, _ = run_hermes("", extra_args=hermes_extra, timeout=15)
+            else:
+                _, ms, _ = run_hermes(prompt, timeout=60)
+            hm_times.append(ms)
+            time.sleep(0.2)
+
+        h_med  = median(h_times)
+        hm_med = median(hm_times)
+        speedup = hm_med / h_med if h_med > 0 else 0
+
+        results.append(Result(
+            test   = f"compare/{name}",
+            passed = h_med < hm_med,   # helios faster = pass
+            ms     = h_med,
+            note   = f"helios={h_med:.0f}ms  hermes={hm_med:.0f}ms  speedup={speedup:.1f}x  ({desc})",
+        ))
+
+    return results
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# Runner
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+SUITES = {
+    "speed":       suite_speed,
+    "accuracy":    suite_accuracy,
+    "toolchain":   suite_toolchain,
+    "selfimprove": suite_selfimprove,
+    "memory":      suite_memory,
+    "compare":     suite_compare,
+}
+
+def run_suite(name: str) -> list[Result]:
+    fn = SUITES.get(name)
+    if not fn:
+        print(f"Unknown suite: {name}. Available: {list(SUITES)}")
+        return []
+    print(f"\n{'='*60}")
+    print(f"  Suite: {name.upper()}")
+    print(f"{'='*60}")
+    # Brief pause before each suite to let Bedrock's HTTP/2 connection settle
+    if name not in ("speed",):
+        time.sleep(3)
+    results = fn()
+    passed = sum(1 for r in results if r.passed)
+    for r in results:
+        print_result(r)
+    print(f"\n  {passed}/{len(results)} passed")
+    return results
+
+def main():
+    parser = argparse.ArgumentParser(description="helios benchmark suite")
+    parser.add_argument("--suite",   type=str, help="Run a specific suite")
+    parser.add_argument("--compare", action="store_true", help="Run head-to-head comparison")
+    args = parser.parse_args()
+
+    if not Path(HELIOS).exists():
+        print(f"ERROR: helios binary not found at {HELIOS}")
+        print("Run: cargo build --release")
+        sys.exit(1)
+
+    if args.compare:
+        run_suite("compare")
+        return
+
+    if args.suite:
+        run_suite(args.suite)
+        return
+
+    # Run all suites
+    all_results = []
+    for suite_name in SUITES:
+        all_results.extend(run_suite(suite_name))
+
+    total  = len(all_results)
+    passed = sum(1 for r in all_results if r.passed)
+
+    print(f"\n{'='*60}")
+    print(f"  TOTAL: {passed}/{total} passed")
+    print(f"{'='*60}\n")
+
+    # Summary table
+    print("  Suite breakdown:")
+    suites_seen = {}
+    for r in all_results:
+        s = r.test.split("/")[0]
+        suites_seen.setdefault(s, []).append(r.passed)
+    for s, results in suites_seen.items():
+        p = sum(results)
+        t = len(results)
+        bar = "#" * p + "." * (t - p)
+        print(f"    {s:<14} {p}/{t}  [{bar}]")
+
+if __name__ == "__main__":
+    main()

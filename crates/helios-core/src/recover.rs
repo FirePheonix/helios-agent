@@ -44,12 +44,20 @@ pub enum FailoverReason {
 pub fn classify_error(err: &anyhow::Error) -> FailoverReason {
     let msg = err.to_string().to_lowercase();
 
-    if msg.contains("429") || msg.contains("rate limit") || msg.contains("too many requests") {
+    if msg.contains("429") || msg.contains("rate limit") || msg.contains("too many requests")
+        || msg.contains("throttl")
+    {
         FailoverReason::RateLimit
     } else if msg.contains("context") && (msg.contains("too long") || msg.contains("window") || msg.contains("exceed")) {
         FailoverReason::ContextExceeded
     } else if msg.contains("502") || msg.contains("503") || msg.contains("500")
-           || msg.contains("connection") || msg.contains("timeout") || msg.contains("eof") {
+           || msg.contains("connection") || msg.contains("timeout") || msg.contains("eof")
+           || msg.contains("service error")   // Bedrock generic service error
+           || msg.contains("dispatch failure") // AWS SDK dispatch error (GoAway, etc.)
+           || msg.contains("io error")
+           || msg.contains("goaway")           // HTTP/2 GoAway from Bedrock
+           || msg.contains("stream error")     // HTTP/2 stream reset
+    {
         FailoverReason::ProviderError
     } else {
         FailoverReason::Unknown

@@ -17,20 +17,28 @@ use aws_smithy_types::{Document, Number as SmithyNumber};
 use helios_core::{ChatRequest, Provider, StreamEvent, TokenUsage};
 
 pub struct BedrockProvider {
-    client: Client,
-    #[allow(dead_code)] // retained for display/logging use in future
-    region: String,
+    /// Stored SDK config — used to create a fresh client per call.
+    /// AWS Bedrock's HTTP/2 connections have a limited lifetime and can be
+    /// reset by the server (GoAway). Recreating the client per call ensures
+    /// we never reuse a stale connection.
+    sdk_config: aws_config::SdkConfig,
+    region:     String,
 }
 
 impl BedrockProvider {
     pub async fn new(region: impl Into<String>) -> anyhow::Result<Self> {
         let region_str = region.into();
-        let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+        let sdk_config = aws_config::defaults(aws_config::BehaviorVersion::latest())
             .region(aws_config::Region::new(region_str.clone()))
             .load()
             .await;
-        let client = Client::new(&config);
-        Ok(Self { client, region: region_str })
+        Ok(Self { sdk_config, region: region_str })
+    }
+
+    /// Create a fresh Bedrock client for each request.
+    /// This avoids stale HTTP/2 connections after GoAway frames.
+    fn fresh_client(&self) -> Client {
+        Client::new(&self.sdk_config)
     }
 }
 
@@ -175,7 +183,9 @@ impl Provider for BedrockProvider {
         debug!("Bedrock converse model={}", req.model);
 
         // Build and send the streaming request
-        let mut builder = self.client
+        // Use a fresh client per request to avoid stale HTTP/2 connections (GoAway)
+        let client = self.fresh_client();
+        let mut builder = client
             .converse_stream()
             .model_id(&req.model)
             .set_system(if system_blocks.is_empty() { None } else { Some(system_blocks) })
