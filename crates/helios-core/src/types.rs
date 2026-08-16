@@ -221,7 +221,7 @@ impl ToolSchema {
 pub enum AgentEvent {
     /// A streaming text token from the model
     TextDelta { text: String },
-    /// Thinking / reasoning token (display-only — NOT appended to history)
+    /// Thinking / reasoning token (display-only -- NOT appended to history)
     Thinking { text: String },
     /// A tool call is about to be executed
     ToolStart { name: String, args: String },
@@ -229,9 +229,11 @@ pub enum AgentEvent {
     ToolDone { name: String, result_len: usize },
     /// One full LLM call completed
     TurnComplete { iteration: usize, usage: Option<TokenUsage> },
-    /// The agent produced a final text response — loop done
+    /// The agent produced a final text response -- loop done
     Done { text: String },
-    /// Something went wrong
+    /// The agent is retrying after a recoverable error (shown to user as status)
+    Retrying { reason: String, attempt: usize, message: String },
+    /// Something went wrong (shown to user, then agent exits)
     Error { message: String },
 }
 

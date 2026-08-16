@@ -206,39 +206,46 @@ async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
 fn print_event(event: &AgentEvent) {
     match event {
         AgentEvent::TextDelta { text } => {
-            // Model output → stdout (clean, scriptable)
+            // Model output -> stdout (clean, scriptable)
             print!("{text}");
             let _ = io::stdout().flush();
         }
         AgentEvent::Thinking { text } => {
-            // Thinking → stderr (display-only, not content)
+            // Thinking -> stderr (display-only, not content)
             eprint!("\x1b[2m{text}\x1b[0m");
             let _ = io::stderr().flush();
         }
         AgentEvent::ToolStart { name, args } => {
-            // Tool status → stderr
+            // Tool status -> stderr
             let preview: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
             let short = serde_json::to_string(&preview).unwrap_or_default();
             let short = if short.len() > 80 { &short[..80] } else { &short };
             eprintln!("\n\x1b[33m[tool] {name}\x1b[0m {short}");
         }
         AgentEvent::ToolDone { name, result_len } => {
-            // Tool status → stderr
             eprintln!("\x1b[2m       -> {name} done ({result_len} chars)\x1b[0m");
         }
         AgentEvent::TurnComplete { iteration, usage } => {
-            // Iteration counter → stderr (never mixed into stdout answer)
             if let Some(u) = usage {
                 eprintln!("\x1b[2m [iter {iteration} | in:{} out:{}]\x1b[0m",
                        u.prompt_tokens, u.completion_tokens);
             }
         }
         AgentEvent::Done { .. } => {
-            // Ensure stdout ends with a newline after streaming text
             println!();
         }
+        AgentEvent::Retrying { reason, attempt, message } => {
+            // Yellow status line so the user knows what's happening during retries
+            eprintln!("\x1b[33m[retrying] {message} (attempt {attempt}, reason: {reason})\x1b[0m");
+        }
         AgentEvent::Error { message } => {
-            eprintln!("\x1b[31merror: {message}\x1b[0m");
+            // Multi-line friendly error -- each line indented and red
+            eprintln!();
+            eprintln!("\x1b[31m[error]\x1b[0m");
+            for line in message.lines() {
+                eprintln!("  \x1b[31m{line}\x1b[0m");
+            }
+            eprintln!();
         }
     }
 }

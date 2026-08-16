@@ -27,7 +27,7 @@ use crate::compress::{CompressionConfig, Compressor, maybe_compress};
 use crate::provider::Provider;
 use crate::recover::{
     RecoveryConfig, classify_error, sleep_backoff, should_retry,
-    is_empty_response, is_dropped_tool_call,
+    is_empty_response, is_dropped_tool_call, user_facing_error,
     EMPTY_RESPONSE_NUDGE, DROPPED_TOOLCALL_NUDGE, CONTINUATION_NUDGE,
     FailoverReason,
 };
@@ -221,6 +221,11 @@ impl Agent {
                         if reason == FailoverReason::ContextExceeded {
                             if let Some(ref compressor) = self.compressor {
                                 warn!("context exceeded — forcing compression");
+                                on_event(AgentEvent::Retrying {
+                                    reason:  "context_exceeded".into(),
+                                    attempt: 0,
+                                    message: "Context window full — compressing conversation history...".into(),
+                                });
                                 maybe_compress(
                                     compressor.as_ref(),
                                     &self.config.compression,
@@ -229,31 +234,39 @@ impl Agent {
                                     &session.system_prompt,
                                     &mut session.messages,
                                 ).await;
-                                // retry the loop iteration (don't increment provider_errors)
                                 continue;
                             }
                         }
 
                         provider_errors += 1;
                         if should_retry(&reason, provider_errors, &self.config.recovery) {
+                            on_event(AgentEvent::Retrying {
+                                reason:  reason.label().into(),
+                                attempt: provider_errors,
+                                message: format!(
+                                    "Provider error — retrying ({}/{})...",
+                                    provider_errors,
+                                    self.config.recovery.max_retries
+                                ),
+                            });
                             sleep_backoff(&reason, provider_errors, &self.config.recovery).await;
                             continue;
                         }
 
                         // Try fallback model once
                         if !self.config.recovery.fallback_model.is_empty()
-                            && provider_errors == 1
+                            && provider_errors == self.config.recovery.max_retries + 1
                         {
                             warn!("provider error — trying fallback model: {}",
                                   self.config.recovery.fallback_model);
-                            on_event(AgentEvent::Error {
+                            on_event(AgentEvent::Retrying {
+                                reason:  "fallback_model".into(),
+                                attempt: provider_errors,
                                 message: format!(
-                                    "provider error, retrying with fallback model: {}",
+                                    "Switching to fallback model: {}",
                                     self.config.recovery.fallback_model
                                 ),
                             });
-                            // Retry the current iteration with the fallback model
-                            // (LoopConfig.model is not mutated — we pass it inline)
                             let fallback_req = ChatRequest {
                                 model: self.config.recovery.fallback_model.clone(),
                                 ..req.clone()
@@ -261,13 +274,16 @@ impl Agent {
                             match self.provider.stream(fallback_req).await {
                                 Ok(s) => break s,
                                 Err(e2) => {
-                                    on_event(AgentEvent::Error { message: e2.to_string() });
+                                    let friendly = user_facing_error(&e2, &classify_error(&e2), provider_errors);
+                                    on_event(AgentEvent::Error { message: friendly });
                                     return Err(e2);
                                 }
                             }
                         }
 
-                        on_event(AgentEvent::Error { message: e.to_string() });
+                        // All retries exhausted — emit friendly error
+                        let friendly = user_facing_error(&e, &reason, provider_errors - 1);
+                        on_event(AgentEvent::Error { message: friendly });
                         return Err(e);
                     }
                 }
@@ -281,11 +297,17 @@ impl Agent {
                     warn!("stream interrupted: {e}");
                     if nudge_count < self.config.recovery.max_nudge_retries {
                         nudge_count += 1;
+                        on_event(AgentEvent::Retrying {
+                            reason:  "stream_interrupted".into(),
+                            attempt: nudge_count,
+                            message: "Response stream was cut off — continuing...".into(),
+                        });
                         session.messages.push(Message::user(CONTINUATION_NUDGE));
-                        iterations -= 1; // don't count this as an iteration
+                        iterations -= 1;
                         continue;
                     }
-                    on_event(AgentEvent::Error { message: e.to_string() });
+                    let friendly = user_facing_error(&e, &FailoverReason::StreamInterrupted, nudge_count);
+                    on_event(AgentEvent::Error { message: friendly });
                     return Err(e);
                 }
             };
