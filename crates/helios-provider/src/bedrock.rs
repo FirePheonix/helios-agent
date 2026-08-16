@@ -1,0 +1,274 @@
+//! Amazon Bedrock provider — uses the AWS SDK with profile-based credentials.
+//! Converts the OpenAI-format ChatRequest into Bedrock Converse API calls
+//! and streams results back as StreamEvents.
+
+use std::collections::HashMap;
+use std::pin::Pin;
+use async_trait::async_trait;
+use futures::Stream;
+use tracing::debug;
+use aws_sdk_bedrockruntime::Client;
+use aws_sdk_bedrockruntime::types::{
+    ContentBlock, ConversationRole, Message as BMessage,
+    SystemContentBlock, Tool as BTool, ToolConfiguration,
+    ToolInputSchema, ToolSpecification,
+};
+use aws_smithy_types::{Document, Number as SmithyNumber};
+use helios_core::{ChatRequest, Provider, StreamEvent, TokenUsage};
+
+pub struct BedrockProvider {
+    client: Client,
+    region: String,
+}
+
+impl BedrockProvider {
+    pub async fn new(region: impl Into<String>) -> anyhow::Result<Self> {
+        let region_str = region.into();
+        let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new(region_str.clone()))
+            .load()
+            .await;
+        let client = Client::new(&config);
+        Ok(Self { client, region: region_str })
+    }
+}
+
+/// Convert a `serde_json::Value` into an `aws_smithy_types::Document`.
+/// The stable SDK doesn't expose `TryFrom<serde_json::Value>` so we do it manually.
+fn json_to_doc(v: serde_json::Value) -> Document {
+    match v {
+        serde_json::Value::Null    => Document::Null,
+        serde_json::Value::Bool(b) => Document::Bool(b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Document::Number(SmithyNumber::NegInt(i))
+            } else if let Some(u) = n.as_u64() {
+                Document::Number(SmithyNumber::PosInt(u))
+            } else {
+                Document::Number(SmithyNumber::Float(n.as_f64().unwrap_or(0.0)))
+            }
+        }
+        serde_json::Value::String(s) => Document::String(s),
+        serde_json::Value::Array(arr) => {
+            Document::Array(arr.into_iter().map(json_to_doc).collect())
+        }
+        serde_json::Value::Object(obj) => {
+            let map: HashMap<String, Document> = obj
+                .into_iter()
+                .map(|(k, v)| (k, json_to_doc(v)))
+                .collect();
+            Document::Object(map)
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for BedrockProvider {
+    fn name(&self) -> &str { "bedrock" }
+
+    async fn stream(
+        &self,
+        req: ChatRequest,
+    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = anyhow::Result<StreamEvent>> + Send>>> {
+        // Convert OpenAI-format messages to Bedrock Converse format
+        let mut system_blocks: Vec<SystemContentBlock> = Vec::new();
+        let mut b_messages: Vec<BMessage> = Vec::new();
+
+        for msg in &req.messages {
+            let role = msg["role"].as_str().unwrap_or("user");
+            let content = msg["content"].as_str().unwrap_or("");
+
+            match role {
+                "system" => {
+                    system_blocks.push(
+                        SystemContentBlock::Text(content.to_owned())
+                    );
+                }
+                "user" => {
+                    b_messages.push(
+                        BMessage::builder()
+                            .role(ConversationRole::User)
+                            .content(ContentBlock::Text(content.to_owned()))
+                            .build()?
+                    );
+                }
+                "assistant" => {
+                    // Check for tool_calls
+                    if let Some(calls) = msg["tool_calls"].as_array() {
+                        let mut parts = Vec::new();
+                        if !content.is_empty() {
+                            parts.push(ContentBlock::Text(content.to_owned()));
+                        }
+                        for call in calls {
+                            let name  = call["function"]["name"].as_str().unwrap_or("");
+                            let args  = call["function"]["arguments"].as_str().unwrap_or("{}");
+                            let id    = call["id"].as_str().unwrap_or("");
+                            let input: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::json!({}));
+                            let doc   = json_to_doc(input);
+                            parts.push(ContentBlock::ToolUse(
+                                aws_sdk_bedrockruntime::types::ToolUseBlock::builder()
+                                    .tool_use_id(id)
+                                    .name(name)
+                                    .input(doc)
+                                    .build()?
+                            ));
+                        }
+                        b_messages.push(
+                            BMessage::builder()
+                                .role(ConversationRole::Assistant)
+                                .set_content(Some(parts))
+                                .build()?
+                        );
+                    } else {
+                        b_messages.push(
+                            BMessage::builder()
+                                .role(ConversationRole::Assistant)
+                                .content(ContentBlock::Text(content.to_owned()))
+                                .build()?
+                        );
+                    }
+                }
+                "tool" => {
+                    // Tool result — maps to user message with tool_result content
+                    let call_id = msg["tool_call_id"].as_str().unwrap_or("");
+                    let result  = msg["content"].as_str().unwrap_or("");
+                    let result_content = aws_sdk_bedrockruntime::types::ToolResultContentBlock::Text(result.to_owned());
+                    let tool_result = aws_sdk_bedrockruntime::types::ToolResultBlock::builder()
+                        .tool_use_id(call_id)
+                        .content(result_content)
+                        .build()?;
+                    b_messages.push(
+                        BMessage::builder()
+                            .role(ConversationRole::User)
+                            .content(ContentBlock::ToolResult(tool_result))
+                            .build()?
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        // Build tool config
+        let tool_config = if !req.tools.is_empty() {
+            let mut specs = Vec::new();
+            for t in &req.tools {
+                let f = &t["function"];
+                let name  = f["name"].as_str().unwrap_or("tool");
+                let desc  = f["description"].as_str().unwrap_or("");
+                let params = f["parameters"].clone();
+                let schema_doc = json_to_doc(params);
+                let spec = ToolSpecification::builder()
+                    .name(name)
+                    .description(desc)
+                    .input_schema(ToolInputSchema::Json(schema_doc))
+                    .build()?;
+                specs.push(BTool::ToolSpec(spec));
+            }
+            let mut cfg_builder = ToolConfiguration::builder();
+            for spec in specs { cfg_builder = cfg_builder.tools(spec); }
+            Some(cfg_builder.build()?)
+        } else {
+            None
+        };
+
+        debug!("Bedrock converse model={}", req.model);
+
+        // Build and send the streaming request
+        let mut builder = self.client
+            .converse_stream()
+            .model_id(&req.model)
+            .set_system(if system_blocks.is_empty() { None } else { Some(system_blocks) })
+            .set_tool_config(tool_config);
+        for msg in b_messages {
+            builder = builder.messages(msg);
+        }
+        // max_tokens via inference config
+        builder = builder.inference_config(
+            aws_sdk_bedrockruntime::types::InferenceConfiguration::builder()
+                .max_tokens(req.max_tokens as i32)
+                .build()
+        );
+
+        let resp = builder.send().await
+            .map_err(|e| anyhow::anyhow!("Bedrock error: {e}"))?;
+
+        // Consume the EventReceiver (uses .recv(), not Stream trait) inline to avoid naming private type
+        let mut event_recv = resp.stream;
+        let event_stream = async_stream::stream! {
+            let mut tool_index: usize = 0;
+            let mut input_tokens:  u64 = 0;
+            let mut output_tokens: u64 = 0;
+
+            loop {
+                let result = event_recv.recv().await;
+                let event = match result {
+                    Err(e) => { yield Err(anyhow::anyhow!("stream error: {e}")); return; }
+                    Ok(None) => break,
+                    Ok(Some(e)) => e,
+                };
+
+            use aws_sdk_bedrockruntime::types::ConverseStreamOutput::*;
+            match event {
+                ContentBlockDelta(d) => {
+                    if let Some(delta) = d.delta {
+                        use aws_sdk_bedrockruntime::types::ContentBlockDelta::*;
+                        match delta {
+                            Text(t) => yield Ok(StreamEvent::TextDelta(t)),
+                            ToolUse(tu) => {
+                                yield Ok(StreamEvent::ToolCallArgsDelta {
+                                    index: tool_index,
+                                    fragment: tu.input,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ContentBlockStart(s) => {
+                    if let Some(start) = s.start {
+                        use aws_sdk_bedrockruntime::types::ContentBlockStart::*;
+                        match start {
+                            ToolUse(tu) => {
+                                tool_index = s.content_block_index as usize;
+                                yield Ok(StreamEvent::ToolCallStart {
+                                    index: tool_index,
+                                    id:    tu.tool_use_id,
+                                    name:  tu.name,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Metadata(m) => {
+                    if let Some(usage) = m.usage {
+                        input_tokens  = usage.input_tokens as u64;
+                        output_tokens = usage.output_tokens as u64;
+                    }
+                }
+                MessageStop(ms) => {
+                    let reason = match ms.stop_reason {
+                        aws_sdk_bedrockruntime::types::StopReason::EndTurn        => "stop",
+                        aws_sdk_bedrockruntime::types::StopReason::ToolUse        => "tool_calls",
+                        aws_sdk_bedrockruntime::types::StopReason::MaxTokens      => "length",
+                        _ => "stop",
+                    };
+                    yield Ok(StreamEvent::Done {
+                        finish_reason: reason.to_owned(),
+                        usage: Some(TokenUsage {
+                            prompt_tokens:     input_tokens,
+                            completion_tokens: output_tokens,
+                            total_tokens:      input_tokens + output_tokens,
+                            cache_read_tokens:  0,
+                            cache_write_tokens: 0,
+                        }),
+                    });
+                }
+                _ => {}
+            }
+        } // end loop
+        }; // end async_stream::stream!
+
+        Ok(Box::pin(event_stream))
+    }
+}
