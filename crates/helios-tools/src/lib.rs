@@ -11,7 +11,8 @@ pub use terminal::{TerminalTool, ListProcessesTool, KillProcessTool};
 pub use file::{ReadFileTool, WriteFileTool, ListFilesTool, DeleteFileTool, MoveFileTool, MakeDirTool, GlobTool};
 pub use web::{WebSearchTool, WebFetchTool};
 pub use search::SessionSearchTool;
-pub use guardrail::{GuardrailChecker, GuardrailDecision, GuardrailPolicy, detect_dangerous};
+pub use guardrail::{GuardrailChecker, GuardrailDecision, GuardrailPolicy, detect_dangerous,
+                    apply_output_limit, tool_output_limit, is_sensitive_write_path, TOOL_OUTPUT_LIMITS};
 pub use process_registry::ProcessRegistry;
 
 /// Register all built-in tools into a router (except session_search which needs a store).

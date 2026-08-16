@@ -33,7 +33,7 @@ use helios_tools::{
     TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, WebFetchTool, SessionSearchTool,
     ListFilesTool, DeleteFileTool, MoveFileTool, MakeDirTool, GlobTool,
     ListProcessesTool, KillProcessTool, ProcessRegistry,
-    GuardrailChecker, GuardrailDecision,
+    GuardrailChecker, GuardrailDecision, apply_output_limit, TOOL_OUTPUT_LIMITS,
 };
 use helios_mcp::discover_subprocess_tools;
 use helios_managed::{DelegateTaskTool, IterationBudget};
@@ -499,6 +499,11 @@ async fn main() -> anyhow::Result<()> {
     // Register session_search tool now that we have the store
     if cfg.modules.tools {
         tools.register_boxed(Box::new(SessionSearchTool { store: store.clone() }));
+
+        // Apply per-tool output limits
+        for limit in TOOL_OUTPUT_LIMITS {
+            tools.set_output_limit(limit.tool_name, limit.max_bytes);
+        }
     }
     // ── --list ────────────────────────────────────────────────────────────
     if args.list {

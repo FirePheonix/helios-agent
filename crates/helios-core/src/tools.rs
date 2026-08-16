@@ -72,16 +72,26 @@ pub struct ToolRouter {
     avail_cache: RwLock<HashMap<String, AvailabilityEntry>>,
     avail_ttl:   Duration,
     avail_grace: Duration,
+    /// Optional per-tool output byte limits (tool_name → max bytes).
+    /// Applied after dispatch — results exceeding limit are truncated.
+    output_limits: HashMap<String, usize>,
 }
 
 impl ToolRouter {
     pub fn new() -> Self {
         Self {
-            tools:       Vec::new(),
-            avail_cache: RwLock::new(HashMap::new()),
-            avail_ttl:   Duration::from_secs(30),
-            avail_grace: Duration::from_secs(60),
+            tools:         Vec::new(),
+            avail_cache:   RwLock::new(HashMap::new()),
+            avail_ttl:     Duration::from_secs(30),
+            avail_grace:   Duration::from_secs(60),
+            output_limits: HashMap::new(),
         }
+    }
+
+    /// Set a per-tool maximum output size in bytes.
+    /// Results exceeding this are truncated before being returned to the agent.
+    pub fn set_output_limit(&mut self, tool_name: &str, max_bytes: usize) {
+        self.output_limits.insert(tool_name.to_owned(), max_bytes);
     }
 
     /// Register a tool. Call this at startup for built-in tools, or at any
@@ -121,18 +131,35 @@ impl ToolRouter {
                 serde_json::json!({"error": e.to_string()}).to_string()
             });
 
-        // Bound result size — prevent blowing the context window
-        const MAX_RESULT_CHARS: usize = 40_000;
-        if result.len() > MAX_RESULT_CHARS {
-            let truncated = &result[..MAX_RESULT_CHARS];
-            Ok(format!(
-                r#"{{"truncated":true,"chars_total":{},"result":{}}}"#,
-                result.len(),
-                serde_json::to_string(truncated).unwrap()
-            ))
+        // Apply per-tool output limit if configured
+        let result = if let Some(&max) = self.output_limits.get(name) {
+            if result.len() > max {
+                warn!("tool {}: result truncated {} → {} bytes", name, result.len(), max);
+                serde_json::json!({
+                    "truncated": true,
+                    "original_bytes": result.len(),
+                    "max_bytes": max,
+                    "result": &result[..max],
+                }).to_string()
+            } else {
+                result
+            }
         } else {
-            Ok(result)
-        }
+            // Global fallback cap — 40 KB to keep context window manageable
+            const MAX_RESULT_CHARS: usize = 40_000;
+            if result.len() > MAX_RESULT_CHARS {
+                let truncated = &result[..MAX_RESULT_CHARS];
+                format!(
+                    r#"{{"truncated":true,"chars_total":{},"result":{}}}"#,
+                    result.len(),
+                    serde_json::to_string(truncated).unwrap()
+                )
+            } else {
+                result
+            }
+        };
+
+        Ok(result)
     }
 
     /// Check tool availability with TTL caching and grace-period flap protection.
@@ -180,10 +207,11 @@ impl ToolRouter {
     /// same tools as the main REPL without requiring `ToolRouter: Clone`.
     pub fn clone_router(&self) -> Self {
         Self {
-            tools:       self.tools.clone(),
-            avail_cache: RwLock::new(HashMap::new()),
-            avail_ttl:   self.avail_ttl,
-            avail_grace: self.avail_grace,
+            tools:         self.tools.clone(),
+            avail_cache:   RwLock::new(HashMap::new()),
+            avail_ttl:     self.avail_ttl,
+            avail_grace:   self.avail_grace,
+            output_limits: self.output_limits.clone(),
         }
     }
 }

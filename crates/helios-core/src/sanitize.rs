@@ -113,7 +113,7 @@ fn strip_thinking_tags(s: &str) -> String {
 
     let mut out     = String::with_capacity(s.len());
     let mut pos     = 0;
-    let bytes       = s.as_bytes();
+    let _bytes      = s.as_bytes(); // kept for future use; pos-based iteration used below
     let s_len       = s.len();
 
     while pos < s_len {
