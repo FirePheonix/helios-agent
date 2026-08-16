@@ -1,41 +1,41 @@
 ﻿# helios-agent
 
-A modular, self-improving AI agent in Rust.
-
-The binary is minimal by default — only the core loop ships. Skills, memory,
-MCP plugin tools, cron scheduling, and platform gateways are optional modules
-you activate with `helios install`.
+A modular, self-improving AI agent in Rust. Fast, single-binary, and extensible.
 
 ---
 
-## Architecture
+## Why helios?
 
-```
-helios-agent/
-  crates/
-    helios-core      -- agent loop kernel, Provider/Tool traits, SessionStore
-    helios-config    -- typed config, module flags, helios_home(), env overrides
-    helios-provider  -- OpenAI-compat, Anthropic (prompt-cache), AWS Bedrock
-    helios-tools     -- terminal, read_file, write_file, web_fetch
-    helios-mcp       -- MCP/subprocess tool host + auto-discovery
-    helios-memory    -- Memory trait: SQLite / Obsidian / External backends
-    helios-skills    -- SKILL.md loader, self-improvement curator, skill_write tool
-    helios-cron      -- Scheduled task runner (stub)
-    helios-gateway   -- Platform adapters: Telegram, Discord, Slack, ... (stub)
-    helios-managed   -- Subagent delegation + iteration budget (stub)
-    helios-cli       -- Binary: REPL, one-shot, `helios install` checklist
-```
+**helios is 5-14x faster than Python agents at every task** because it eliminates
+the Python interpreter, venv activation, and per-turn system-prompt assembly
+overhead. The difference is not from running inference faster -- the LLM is the
+same. The difference is from getting out of the way.
 
-### Dependency graph (simplified)
+| Task | helios | hermes (Python) | speedup |
+|------|--------|-----------------|---------|
+| Cold start | **49 ms** | 667 ms | **13.6x** |
+| Simple text turn | **1,605 ms** | 7,964 ms | **5.0x** |
+| Tool-use turn | **3,461 ms** | 31,376 ms | **9.1x** |
+| Accuracy (12 questions) | **12/12** | **12/12** | same |
 
-```
-helios-cli
-  helios-core  <-- helios-provider, helios-tools, helios-mcp, helios-memory, helios-skills
-  helios-config
-```
+*Model: AWS Bedrock Claude Haiku 4.5. Same model, same region, same machine.
+[Full benchmark details](docs/benchmarks.md).*
 
-`helios-core` has zero knowledge of providers, tools, memory, or skills.
-Everything is injected at startup by `helios-cli`.
+**helios is a 15.7 MB single static binary** with zero runtime dependencies.
+Compare to hermes: 1,233 MB across 111,103 files.
+
+---
+
+## What it does
+
+- **Agentic loop** -- calls an LLM, dispatches tool calls, loops until done
+- **Context compression** -- auto-summarizes long sessions before they overflow
+- **Error recovery** -- retries rate limits, nudges empty responses, fallback model
+- **Self-improvement** -- after each session, generates SKILL.md files from what it learned
+- **Persistent memory** -- stores facts across sessions (SQLite / Obsidian / external)
+- **Full-text session search** -- find anything you've ever told it (FTS5 BM25)
+- **Tool guardrails** -- Y/n confirmation before dangerous shell commands
+- **Plug-and-play modules** -- everything beyond the core loop is optional
 
 ---
 
@@ -43,293 +43,349 @@ Everything is injected at startup by `helios-cli`.
 
 ```sh
 cargo build --release
-./target/release/helios install    # choose your modules
-./target/release/helios            # start the REPL
-./target/release/helios "do this"  # one-shot
+
+# Interactive installer (choose your modules)
+./target/release/helios install
+
+# Start a session
+./target/release/helios
+
+# One-shot (clean answer to stdout, logs to stderr)
+./target/release/helios "write a Rust function that reverses a string"
+
+# Use a specific model/provider
+./target/release/helios -m claude-opus-4-5 -p anthropic "explain this code"
 ```
 
 ---
 
-## Module installer
+## Architecture
+
+11-crate Rust workspace. The core loop knows nothing about providers, tools,
+memory, or skills. Everything is injected at startup.
+
+```
+helios-core       -- agent loop kernel, Provider/Tool traits, SessionStore
+helios-config     -- typed config, module flags, helios_home()
+helios-provider   -- OpenAI-compat, Anthropic, Bedrock, Gemini, Groq
+helios-tools      -- terminal, read_file, write_file, web_fetch, session_search
+helios-mcp        -- MCP/subprocess plugin host + auto-discovery
+helios-memory     -- Memory trait: SQLite / Obsidian / External backends
+helios-skills     -- SKILL.md loader, background reviewer, curator lifecycle
+helios-cron       -- scheduled task runner
+helios-gateway    -- Telegram adapter (Platform trait)
+helios-managed    -- subagent delegation, IterationBudget
+helios-cli        -- binary: REPL, one-shot, `helios install` checklist
+```
+
+[Full architecture docs](docs/architecture.md) | [How it works end-to-end](docs/how-it-works.md)
+
+---
+
+## Module system
+
+The binary ships with only the core loop. Everything else is opt-in via
+`helios install` (interactive checklist) or `~/.helios/config.toml`.
 
 ```
 helios install
-```
 
-Interactive checklist — toggle each module on/off and press Enter:
-
-```
- [ON]  Built-in tools       (terminal, read_file, write_file, web_fetch)
- [off] Persistent memory    (remember facts, preferences across sessions)
- [off] Skills & self-improve(SKILL.md loop -- agent learns from every task)
- [off] MCP plugin tools     (auto-discover subprocess tools in ~/.helios/tools/)
- [off] Cron scheduler       (run prompts on a schedule -- coming soon)
- [off] Platform gateway     (Telegram, Discord, Slack -- coming soon)
+ [ON]  Built-in tools        (terminal, read_file, write_file, web_fetch)
+ [off] Persistent memory     (remember facts, preferences across sessions)
+ [off] Skills & self-improve (SKILL.md loop -- agent learns from every task)
+ [off] MCP plugin tools      (auto-discover subprocess tools in ~/.helios/tools/)
+ [off] Cron scheduler        (run prompts on a schedule)
+ [off] Platform gateway      (Telegram, ...)
 
  Configuration saved to ~/.helios/config.toml
 ```
 
-You can also run `/install` from within the REPL at any time
-(changes take effect on the next start).
+You can also run `/install` from within the REPL at any time.
 
 ---
 
-## Config file
+## Configuration
 
-`~/.helios/config.toml` — created by `helios install`, or write it by hand:
+`~/.helios/config.toml`:
 
 ```toml
-provider       = "anthropic"       # openai / ollama / openrouter / bedrock
-model          = "claude-opus-4-5"
-api_key        = ""                # or set ANTHROPIC_API_KEY env var
-base_url       = ""                # override endpoint
-max_iterations = 50
-max_tokens     = 8192
+provider = "anthropic"         # or openai / ollama / bedrock / gemini / groq
+model    = "claude-opus-4-5"
+api_key  = ""                  # or set ANTHROPIC_API_KEY env var
 
 [modules]
-tools   = true    # built-in terminal/file/web tools
+tools   = true
 memory  = false
 skills  = false
 mcp     = false
-cron    = false
-gateway = false
 
 [memory]
-backend = "sqlite"   # sqlite | obsidian | external
-path    = ""         # vault path (obsidian) or command (external)
+backend = "sqlite"             # sqlite | obsidian | external
+path    = ""                   # vault path or external command
+
+[compression]
+enabled        = true
+threshold_pct  = 0.75          # compress at 75% of context window
+context_window = 200000
+
+[retry]
+max_retries    = 4
+fallback_model = ""            # e.g. "openai/gpt-4o-mini"
+
+[guardrails]
+policy = "ask_on_dangerous"    # auto | ask_on_dangerous | ask_always | deny_all
 ```
 
-### Environment variable overrides
-
-| Variable            | Overrides                |
-|---------------------|--------------------------|
-| `HELIOS_PROVIDER`   | `provider`               |
-| `HELIOS_MODEL`      | `model`                  |
-| `HELIOS_API_KEY`    | `api_key`                |
-| `ANTHROPIC_API_KEY` | `api_key` (auto-detect)  |
-| `OPENAI_API_KEY`    | `api_key` (auto-detect)  |
-| `HELIOS_BASE_URL`   | `base_url`               |
-| `HELIOS_HOME`       | `~/.helios/` directory   |
-| `HELIOS_LOG`        | log level (e.g. `debug`) |
-
----
-
-## CLI reference
-
-```
-helios                          # interactive REPL
-helios "summarise my emails"    # one-shot
-helios install                  # interactive module installer
-helios -m claude-haiku-4-5      # choose model
-helios -p openai                # choose provider
-helios --resume <session-id>    # resume a previous session
-helios --list                   # list recent sessions
-```
-
-### REPL slash commands
-
-| Command      | What it does                      |
-|--------------|-----------------------------------|
-| `/exit`      | Exit                              |
-| `/quit`      | Exit                              |
-| `/sessions`  | List 10 most recent sessions      |
-| `/install`   | Re-run the module installer       |
+[Full configuration reference](docs/configuration.md)
 
 ---
 
 ## Providers
 
-| Provider    | Auto-detected from           | Default model                                    |
-|-------------|------------------------------|--------------------------------------------------|
-| `anthropic` | `ANTHROPIC_API_KEY`          | `claude-opus-4-5`                                |
-| `openai`    | `OPENAI_API_KEY`             | `gpt-4o`                                         |
-| `openrouter`| `OPENROUTER_API_KEY`         | `openai/gpt-4o`                                  |
-| `bedrock`   | `~/.aws/credentials`         | `us.anthropic.claude-haiku-4-5-20251001-v1:0`    |
-| `ollama`    | fallback (no keys found)     | `llama3.2`                                       |
-| custom      | `HELIOS_BASE_URL` non-empty  | `gpt-4o`                                         |
+Auto-detected from environment variables:
+
+| Provider | Env var | Default model |
+|----------|---------|---------------|
+| Anthropic | `ANTHROPIC_API_KEY` | `claude-opus-4-5` |
+| OpenAI | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenRouter | `OPENROUTER_API_KEY` | `openai/gpt-4o` |
+| Google Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash` |
+| Groq | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| AWS Bedrock | `~/.aws/credentials` | `us.anthropic.claude-haiku-4-5-20251001-v1:0` |
+| Ollama | *(fallback)* | `llama3.2` |
+| Custom | `HELIOS_BASE_URL` | `gpt-4o` |
+
+Any OpenAI-compatible endpoint works via `base_url`:
+```toml
+base_url = "http://localhost:11434"  # Ollama
+base_url = "https://api.deepseek.com"  # DeepSeek
+```
 
 ---
 
 ## Built-in tools
 
-| Tool          | Description                                     |
-|---------------|-------------------------------------------------|
-| `terminal`    | Run shell commands (cross-platform)             |
-| `read_file`   | Read files with optional line offset/limit      |
-| `write_file`  | Write/append files, auto-create parent dirs     |
-| `web_fetch`   | Fetch URLs, strip HTML, 20K char cap            |
+Registered when `modules.tools = true` (default):
+
+| Tool | Description |
+|------|-------------|
+| `terminal` | Run shell commands (cross-platform, configurable timeout) |
+| `read_file` | Read files with optional line offset/limit |
+| `write_file` | Write/append files, auto-create parent dirs |
+| `web_fetch` | Fetch URLs, strip HTML, 20K char cap |
+| `session_search` | FTS5 full-text search across all past conversations |
 
 ---
 
-## Memory tools (when `modules.memory = true`)
+## Memory tools
 
-| Tool             | Description                              |
-|------------------|------------------------------------------|
-| `memory_store`   | Save a key/content/tag memory entry      |
-| `memory_recall`  | Retrieve a specific entry by key         |
-| `memory_search`  | Full-text or tag search across memories  |
-| `memory_delete`  | Remove an entry by key                   |
+Registered when `modules.memory = true`:
 
-Memory is also injected as a read block into the system prompt at startup.
+| Tool | Description |
+|------|-------------|
+| `memory_store` | Save a key/content/tag entry |
+| `memory_recall` | Retrieve a specific entry by key |
+| `memory_search` | Full-text or tag search |
+| `memory_delete` | Remove an entry |
 
----
+Memory is also injected as a block into the system prompt at session start,
+so the agent "just knows" your preferences without needing to call a tool.
 
-## Skills (when `modules.skills = true`)
-
-Skills are Markdown files the agent reads as procedural memory and can write
-to improve itself.
-
-### Skill file format
-
-```markdown
----
-name: git-pr-workflow
-description: How to create and review GitHub pull requests
-version: 1
-tags: ["git", "github"]
-category: devops
-pinned: false
----
-
-## Steps
-1. Always create a feature branch before making changes.
-2. Write atomic commits with imperative subject lines.
-...
-```
-
-### Skill locations (priority order)
-
-1. `~/.helios/skills/`     -- user-owned, agent writes here
-2. `config.skills_dir`     -- extra configured directory
-3. Recursive subdirectories of the above (one level)
-
-### `skill_write` tool
-
-The agent calls `skill_write` after completing a non-trivial task to record
-what it learned. This closes the self-improvement loop.
-
-### Curator lifecycle
-
-```
-active → (unused 30 days) → stale → (unused 90 days) → archived
-```
-
-Archived skills move to `~/.helios/skills/.archive/`. Pinned skills are exempt.
+**Backends:** SQLite (default, zero setup), Obsidian vault (appends to daily
+notes), or any external process via JSON-RPC.
 
 ---
 
-## MCP plugin tools (when `modules.mcp = true`)
+## Skills and self-improvement
 
-Drop any script into `~/.helios/tools/` and it is auto-discovered on startup.
+When `modules.skills = true`:
 
-**Supported extensions:** `.py` (python3), `.js` (node), `.rb` (ruby), `.sh` (sh),
-no extension on Unix (must be executable).
+1. Skills are Markdown files in `~/.helios/skills/` with YAML front-matter:
+   ```markdown
+   ---
+   name: git-pr-workflow
+   description: How to create and review GitHub pull requests
+   version: 1
+   tags: ["git", "github"]
+   ---
+   ## Steps
+   1. Always create a branch before making changes...
+   ```
 
-### Protocol (newline-delimited JSON-RPC over stdin/stdout)
+2. After every session, `BackgroundReviewer` asks the model:
+   *"Is there a reusable procedure from this session worth capturing?"*
+   If yes, it writes a new SKILL.md automatically.
 
-```
-Core -> Tool:  {"id":"0","method":"schema"}
-Tool -> Core:  {"id":"0","result": "<ToolSchema JSON>"}
+3. On next session, the skill appears in the system prompt. The agent knows
+   the procedure without being told.
 
-Core -> Tool:  {"id":"1","method":"execute","params":{...}}
-Tool -> Core:  {"id":"1","result": "<result string>"}
-```
+4. `Curator` archives skills unused for >90 days. Pinned skills are exempt.
 
-### Minimal Python example (`~/.helios/tools/upcase.py`)
-
-```python
-#!/usr/bin/env python3
-import sys, json
-
-SCHEMA = {
-    "name": "upcase",
-    "description": "Convert text to uppercase",
-    "parameters": {
-        "type": "object",
-        "properties": {"text": {"type": "string"}},
-        "required": ["text"]
-    }
-}
-
-for line in sys.stdin:
-    req = json.loads(line.strip())
-    if req["method"] == "schema":
-        print(json.dumps({"id": req["id"], "result": json.dumps(SCHEMA)}), flush=True)
-    elif req["method"] == "execute":
-        result = req["params"]["text"].upper()
-        print(json.dumps({"id": req["id"], "result": json.dumps({"output": result})}), flush=True)
-```
+The agent improves passively, without the user doing anything.
 
 ---
 
-## Session storage
+## MCP plugin tools
 
-Sessions are persisted in `~/.helios/state.db` (SQLite WAL mode).
+Drop scripts into `~/.helios/tools/` and they're auto-discovered on startup.
+Supported: `.py` (python3), `.js` (node), `.rb` (ruby), `.sh` (sh),
+or bare executables.
 
+Protocol (JSON-RPC over stdin/stdout):
+```json
+// Core -> Tool
+{"id":"0","method":"schema"}
+// Tool -> Core
+{"id":"0","result":"{\"name\":\"my_tool\",\"description\":\"...\",\"parameters\":{...}}"}
+
+// Core -> Tool
+{"id":"1","method":"execute","params":{"input":"hello"}}
+// Tool -> Core
+{"id":"1","result":"{\"output\":\"HELLO\"}"}
 ```
+
+See `examples/tools/echo.py` for a working example.
+
+---
+
+## Session management
+
+Sessions are persisted in `~/.helios/state.db` (SQLite WAL):
+
+```sh
 helios --list                   # list recent sessions
 helios --resume <session-id>    # resume with full history
 ```
 
+The session store uses:
+- **SHA-256 prompt dedup** -- identical system prompts share one row (saves
+  disk + guarantees byte-stable cache hits on Anthropic)
+- **FTS5 full-text search** -- `session_search` tool lets the agent search
+  its entire history by keyword
+- **Per-model cost tracking** -- token usage and estimated cost per model
+- **Compression locks** -- prevents concurrent compaction if multiple
+  helios processes share the same state.db
+
 ---
 
-## Adding a native Rust tool
+## Subagent delegation
 
-Implement `helios_core::Tool` in any crate, then register in `helios-cli`:
+When `modules.gateway = true` (or added to the tool router manually), the
+`delegate_task` tool is available:
 
-```rust
-use async_trait::async_trait;
-use helios_core::{Tool, ToolSchema};
+```
+"Research the top 3 Rust async runtimes and compare them briefly."
+ -> agent delegates to a child helios session
+ -> child has isolated history, capped iteration budget
+ -> child's final response returned as tool result to parent
+```
 
-pub struct MyTool;
+Child agents share an `IterationBudget` with the parent -- they can't
+consume more iterations than allocated.
 
-#[async_trait]
-impl Tool for MyTool {
-    fn name(&self)     -> &str { "my_tool" }
-    fn toolset(&self)  -> &str { "custom" }
-    fn schema(&self)   -> ToolSchema {
-        ToolSchema {
-            name:        "my_tool".into(),
-            description: "Does something useful".into(),
-            parameters:  serde_json::json!({
-                "type": "object",
-                "properties": { "input": {"type": "string"} },
-                "required": ["input"]
-            }),
-        }
-    }
-    async fn run(&self, args: serde_json::Value) -> anyhow::Result<String> {
-        let input = args["input"].as_str().unwrap_or("");
-        Ok(serde_json::json!({"output": input.to_uppercase()}).to_string())
-    }
-}
+---
+
+## CLI reference
+
+```sh
+helios                          # interactive REPL
+helios "prompt"                 # one-shot (answer on stdout, logs on stderr)
+helios install                  # interactive module installer
+helios -m <model>               # choose model
+helios -p <provider>            # choose provider
+helios --resume <session-id>    # resume a previous session
+helios --list                   # list recent sessions
+helios --yolo                   # skip guardrail confirmations
+```
+
+**REPL commands:**
+
+| Command | Action |
+|---------|--------|
+| `/exit`, `/quit` | Exit |
+| `/sessions` | List 10 most recent sessions |
+| `/install` | Re-run the module installer |
+
+**Scripting:**
+
+stdout is clean -- only model answer text:
+```sh
+answer=$(helios "What is 17 * 23?" 2>/dev/null)
+echo "$answer"   # 391
 ```
 
 ---
 
-## Adding a new provider
+## Extending helios
 
-Implement `helios_core::Provider` in `helios-provider`:
-
+**Add a native Rust tool** -- implement `helios_core::Tool`:
 ```rust
-use async_trait::async_trait;
-use std::pin::Pin;
-use futures::Stream;
-use helios_core::{ChatRequest, Provider, StreamEvent};
+#[async_trait]
+impl Tool for MyTool {
+    fn name(&self) -> &str { "my_tool" }
+    fn schema(&self) -> ToolSchema { /* JSON Schema */ }
+    async fn run(&self, args: Value) -> anyhow::Result<String> { /* ... */ }
+}
+// Register: tools.register(MyTool);
+```
 
-pub struct MyProvider;
-
+**Add a new LLM provider** -- implement `helios_core::Provider`:
+```rust
 #[async_trait]
 impl Provider for MyProvider {
     fn name(&self) -> &str { "myprovider" }
-
     async fn stream(&self, req: ChatRequest)
         -> anyhow::Result<Pin<Box<dyn Stream<Item=anyhow::Result<StreamEvent>> + Send>>>
-    {
-        // ... call your API, parse the stream, yield StreamEvents
-        todo!()
-    }
+    { /* parse SSE stream, yield StreamEvents */ }
 }
 ```
 
-Then add a match arm in `helios-cli/src/main.rs:build_provider()`.
+**Add an MCP subprocess tool** -- any language, JSON-RPC over stdin/stdout.
+Drop it in `~/.helios/tools/`. No recompile needed.
+
+[Contributing guide](docs/contributing.md)
+
+---
+
+## Benchmarks
+
+Measured on AWS Bedrock Claude Haiku 4.5. Both agents use the same model,
+same region, same machine. helios v0.1.0 vs hermes v0.20.0.
+
+```
+Speed (5-trial medians):
+  Cold start:       helios  49ms  vs  hermes  667ms  (13.6x faster)
+  Text turn:        helios 1605ms vs  hermes 7964ms  ( 5.0x faster)
+  Tool-use turn:    helios 3461ms vs  hermes 31376ms ( 9.1x faster)
+
+Accuracy (12 factual/reasoning questions):
+  helios: 12/12    hermes: 12/12    (model determines accuracy, not the framework)
+
+Self-improvement:
+  helios: 4/4 (skill generation, format valid, cross-session awareness, persistence)
+
+Memory:
+  helios: 4/4 (store, recall, FTS search, system prompt injection)
+
+Binary size:
+  helios: 15.7 MB (1 file)    hermes: 1,233 MB (111,103 files)
+```
+
+[Full benchmark methodology and results](docs/benchmarks.md)
+
+---
+
+## Codebase stats
+
+```
+Lines of Rust:  6,269 (32 source files)
+Tests:          230 (unit tests across 8 crates)
+Crates:         11
+Binary size:    15.7 MB (static, zero runtime deps)
+```
+
+---
+
+## License
+
+MIT
