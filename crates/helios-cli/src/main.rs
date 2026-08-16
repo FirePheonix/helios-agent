@@ -590,11 +590,7 @@ async fn main() -> anyhow::Result<()> {
                 let token = std::env::var("TELEGRAM_BOT_TOKEN")
                     .context("TELEGRAM_BOT_TOKEN env var not set")?;
                 let gw_system_prompt = build_system_prompt(&cfg, None, None).await;
-                let gw_compressor_model = if compression_cfg.model.is_empty() {
-                    model.clone()
-                } else {
-                    compression_cfg.model.clone()
-                };
+                let gw_compressor_model = cfg.aux.effective_compression_model(&model);
                 let gw_compressor: Arc<dyn helios_core::Compressor> = Arc::new(
                     SummarizingCompressor::new(provider.clone(), gw_compressor_model)
                 );
@@ -619,12 +615,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Build the summarizing compressor (uses same provider, potentially cheaper model)
-    let compressor_model = if compression_cfg.model.is_empty() {
-        model.clone()
-    } else {
-        compression_cfg.model.clone()
-    };
+    // Build the summarizing compressor — use aux model if configured
+    let compressor_model = cfg.aux.effective_compression_model(&model);
     let compressor = Arc::new(SummarizingCompressor::new(
         provider.clone(),
         compressor_model,
@@ -794,12 +786,8 @@ async fn maybe_run_background(
         })
         .collect();
 
-    // Use a cheaper model for review if configured, else same model
-    let review_model = if cfg.compression.model.is_empty() {
-        model.to_owned()
-    } else {
-        cfg.compression.model.clone()
-    };
+    // Use aux model for review if configured, else fall back to main model
+    let review_model = cfg.aux.effective_review_model(model);
 
     let reviewer = helios_skills::BackgroundReviewer {
         messages,

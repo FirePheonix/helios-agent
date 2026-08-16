@@ -65,3 +65,12 @@ fallback_model    = ""    # model to switch to after max_retries (empty = no fal
 #   deny_all       — block all tool calls
 policy = "ask_on_dangerous"
 
+# ── Auxiliary model ─────────────────────────────────────────────────────────
+# Use a cheaper/faster model for background tasks (compression, skill review,
+# session title generation). Leaving these empty falls back to the main model.
+# Recommended: haiku, gpt-4o-mini, gemini-flash — fast and cheap.
+[aux]
+# compression_model = "claude-haiku-4-5"  # used for context summarisation
+# review_model      = "claude-haiku-4-5"  # used for skill background review
+# title_model       = "gpt-4o-mini"       # used for session title generation
+

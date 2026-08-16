@@ -198,7 +198,58 @@ impl Default for GuardrailsConfig {
     }
 }
 
-// ── Top-level config ────────────────────────────────────────────────────────
+// ── Auxiliary model config ──────────────────────────────────────────────────
+
+/// Configuration for the auxiliary model — used for side tasks that should
+/// not consume the main agent's context or budget.
+///
+/// Side tasks: context compression, skill review, session title generation.
+///
+/// If not set, each side task falls back to the main agent's model.
+/// Recommend a cheaper/faster model (e.g. `haiku`, `gpt-4o-mini`, `gemini-flash`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AuxModelConfig {
+    /// Provider for aux tasks (empty = same as main provider).
+    #[serde(default)]
+    pub provider:  String,
+    /// Model for compression summarisation (empty = main model).
+    #[serde(default)]
+    pub compression_model: String,
+    /// Model for skill background review (empty = compression_model or main model).
+    #[serde(default)]
+    pub review_model: String,
+    /// Model for session title generation (empty = compression_model or main model).
+    #[serde(default)]
+    pub title_model: String,
+    /// API key for aux provider (empty = same as main api_key).
+    #[serde(default)]
+    pub api_key: String,
+    /// Base URL for aux provider (empty = same as main base_url).
+    #[serde(default)]
+    pub base_url: String,
+}
+
+impl AuxModelConfig {
+    /// Return the best available model for compression (priority order).
+    pub fn effective_compression_model(&self, main_model: &str) -> String {
+        if !self.compression_model.is_empty() { return self.compression_model.clone(); }
+        main_model.to_owned()
+    }
+
+    /// Return the best available model for skill review.
+    pub fn effective_review_model(&self, main_model: &str) -> String {
+        if !self.review_model.is_empty() { return self.review_model.clone(); }
+        self.effective_compression_model(main_model)
+    }
+
+    /// Return the best available model for title generation.
+    pub fn effective_title_model(&self, main_model: &str) -> String {
+        if !self.title_model.is_empty() { return self.title_model.clone(); }
+        self.effective_compression_model(main_model)
+    }
+}
+
+// ── Top-level config ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -248,6 +299,11 @@ pub struct Config {
     // ── Tool guardrails ──────────────────────────────────────────────────
     #[serde(default)]
     pub guardrails: GuardrailsConfig,
+
+    // ── Auxiliary model ──────────────────────────────────────────────────
+    /// Configuration for the cheaper model used for compression, review, titles.
+    #[serde(default)]
+    pub aux: AuxModelConfig,
 }
 
 fn default_max_iter()   -> usize { 50 }
@@ -269,6 +325,7 @@ impl Default for Config {
             compression:    CompressionConfig::default(),
             retry:          RetryConfig::default(),
             guardrails:     GuardrailsConfig::default(),
+            aux:            AuxModelConfig::default(),
         }
     }
 }
