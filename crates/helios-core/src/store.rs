@@ -296,6 +296,85 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Set the title only if the session doesn't already have one.
+    /// Used by the async title generator to avoid overwriting user-set titles.
+    pub fn set_session_title_if_empty(&self, id: &str, title: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE sessions SET title = ?1 WHERE id = ?2 AND (title IS NULL OR title = '')",
+            params![title, id],
+        )?;
+        Ok(())
+    }
+
+    /// Branch a session: create a new session containing messages up to
+    /// (and including) `branch_after_message_index` from the source session.
+    ///
+    /// The branch gets a new UUID, the same model and system prompt, and copies
+    /// the first N messages verbatim. Use this to fork a conversation mid-way.
+    ///
+    /// Returns the new session ID.
+    pub fn branch_session(
+        &self,
+        source_id:   &str,
+        branch_after: usize, // number of messages to copy (0 = empty branch)
+        new_title:    Option<&str>,
+    ) -> anyhow::Result<String> {
+        let conn = self.conn.lock().unwrap();
+
+        // Load the source session
+        let row = conn.query_row(
+            "SELECT model, system_prompt, system_prompt_hash, platform FROM sessions WHERE id = ?1",
+            params![source_id],
+            |r| Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            )),
+        ).map_err(|e| anyhow::anyhow!("source session not found: {e}"))?;
+
+        let (model, system_prompt, system_prompt_hash, platform) = row;
+
+        // Generate new session ID
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let now    = unix_now();
+        let title  = new_title.unwrap_or("(branch)");
+
+        // Create the new session record
+        conn.execute(
+            "INSERT INTO sessions (id, model, platform, system_prompt, system_prompt_hash,
+                                   started_at, last_activity_at, title)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            params![new_id, model, platform, system_prompt, system_prompt_hash, now, title],
+        )?;
+
+        // Copy messages using INSERT INTO ... SELECT (single statement, no borrow conflict)
+        let msg_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND active = 1 AND id IN (
+                SELECT id FROM messages WHERE session_id = ?1 AND active = 1
+                ORDER BY id ASC LIMIT ?2
+             )",
+            params![source_id, branch_after as i64],
+            |r| r.get(0),
+        ).unwrap_or(0);
+
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id,
+                                   name, reasoning, api_content, timestamp, active)
+             SELECT ?1, role, content, tool_calls, tool_call_id,
+                    name, reasoning, api_content, ?2, active
+             FROM (SELECT * FROM messages WHERE session_id = ?3 AND active = 1
+                   ORDER BY id ASC LIMIT ?4)",
+            params![new_id, now, source_id, branch_after as i64],
+        )?;
+
+        info!(
+            "branched session {} → {} ({} messages copied)",
+            source_id, new_id, msg_count
+        );
+        Ok(new_id)
+    }
+
     pub fn set_system_prompt(&self, id: &str, prompt: &str) -> anyhow::Result<()> {
         self.conn.lock().unwrap().execute(
             "UPDATE sessions SET system_prompt = ?1 WHERE id = ?2",

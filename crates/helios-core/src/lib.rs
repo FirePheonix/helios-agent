@@ -17,6 +17,7 @@ pub mod provider;
 pub mod recover;
 pub mod sanitize;
 pub mod store;
+pub mod title;
 pub mod tools;
 pub mod types;
 
@@ -31,6 +32,7 @@ pub use recover::{
 };
 pub use sanitize::sanitize_messages;
 pub use store::{SessionStore, SearchResult, ModelUsageRow, CronJobRow};
+pub use title::spawn_title_generation;
 pub use tools::{Tool, ToolRouter};
 pub use types::{
     AgentEvent, ChatRequest, Content, FunctionCall, Message, Role,

@@ -892,6 +892,23 @@ async fn handle_slash(
             eprintln!("  {d}Your current session ({}) is saved and resumable.{r}", &session.id[..16]);
         }
 
+        "/branch" => {
+            // /branch [N] [title] — branch current session from message N (default: all messages)
+            let parts: Vec<&str> = args.splitn(2, ' ').collect();
+            let n: usize = parts.first()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(session.messages.len());
+            let branch_title = parts.get(1).copied();
+
+            match store.branch_session(&session.id, n, branch_title) {
+                Ok(new_id) => {
+                    eprintln!("  {gr}Branched session created: {cy}{new_id}{r}");
+                    eprintln!("  {d}helios --resume {new_id}  to continue the branch{r}");
+                }
+                Err(e) => eprintln!("  {rd}Branch failed: {e}{r}"),
+            }
+        }
+
         // ── Tools ─────────────────────────────────────────────────────────
 
         "/tools" => {
@@ -1164,14 +1181,15 @@ async fn handle_slash(
             eprintln!("\n  {b}Helios slash commands{r}\n");
             let cmds = [
                 ("Session",       vec![
-                    ("/exit /quit /q",     "exit helios"),
-                    ("/sessions",          "list recent sessions"),
-                    ("/status",            "session + model + token info"),
-                    ("/clear",             "clear terminal screen"),
-                    ("/compact",           "show context window usage"),
-                    ("/new",               "hints to start a fresh session"),
-                    ("/search <keyword>",  "full-text search past sessions"),
-                    ("/usage",             "token + cost breakdown"),
+                    ("/exit /quit /q",        "exit helios"),
+                    ("/sessions",             "list recent sessions"),
+                    ("/status",               "session + model + token info"),
+                    ("/clear",                "clear terminal screen"),
+                    ("/compact",              "show context window usage"),
+                    ("/new",                  "hints to start a fresh session"),
+                    ("/branch [N] [title]",   "fork this session from message N"),
+                    ("/search <keyword>",     "full-text search past sessions"),
+                    ("/usage",                "token + cost breakdown"),
                 ]),
                 ("Tools",         vec![
                     ("/tools",             "list all registered tools"),

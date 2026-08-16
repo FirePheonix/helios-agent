@@ -35,6 +35,7 @@ use crate::recover::{
 };
 use crate::sanitize::sanitize_messages;
 use crate::store::SessionStore;
+use crate::title::spawn_title_generation;
 use crate::tools::ToolRouter;
 use crate::types::{
     AgentEvent, ChatRequest, Message, StreamEvent, ToolCall, TurnResult,
@@ -394,6 +395,24 @@ impl Agent {
                 last_had_tool_calls = false;
                 session.messages.push(Message::assistant(&turn.text, None));
                 final_text = turn.text.clone();
+
+                // Async title generation on first completed exchange
+                // (only when session has no title yet — identified by iterations==1)
+                if iterations == 1 {
+                    let user_msg = session.messages.iter()
+                        .find(|m| m.role == crate::types::Role::User)
+                        .map(|m| m.content.as_text().to_owned())
+                        .unwrap_or_default();
+                    spawn_title_generation(
+                        self.provider.clone(),
+                        self.config.model.clone(),
+                        self.store.clone(),
+                        session.id.clone(),
+                        user_msg,
+                        turn.text.clone(),
+                    );
+                }
+
                 on_event(AgentEvent::Done { text: turn.text });
                 break;
             }
