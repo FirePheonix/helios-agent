@@ -147,7 +147,7 @@ fn parse_sse_stream(
                 let json_str = &line["data: ".len()..];
                 let v: Value = match serde_json::from_str(json_str) {
                     Ok(v) => v,
-                    Err(e) => { warn!("SSE parse error: {e} — line: {json_str}"); continue; }
+                    Err(e) => { warn!("SSE parse error: {e} ï¿½ line: {json_str}"); continue; }
                 };
 
                 // Usage (often on the final chunk)

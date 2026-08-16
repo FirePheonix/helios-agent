@@ -1,4 +1,4 @@
-//! Amazon Bedrock provider — uses the AWS SDK with profile-based credentials.
+//! Amazon Bedrock provider - uses the AWS SDK with profile-based credentials.
 //! Converts the OpenAI-format ChatRequest into Bedrock Converse API calls
 //! and streams results back as StreamEvents.
 
@@ -129,7 +129,7 @@ impl Provider for BedrockProvider {
                     }
                 }
                 "tool" => {
-                    // Tool result — maps to user message with tool_result content
+                    // Tool result - maps to user message with tool_result content
                     let call_id = msg["tool_call_id"].as_str().unwrap_or("");
                     let result  = msg["content"].as_str().unwrap_or("");
                     let result_content = aws_sdk_bedrockruntime::types::ToolResultContentBlock::Text(result.to_owned());

@@ -1,4 +1,4 @@
-//! Built-in tools — native Rust implementations of core tools.
+//! Built-in tools -- native Rust implementations of core tools.
 //!
 //! Each tool implements [`helios_core::Tool`] and can be registered
 //! into a [`helios_core::ToolRouter`] with zero overhead.

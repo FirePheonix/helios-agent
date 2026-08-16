@@ -1,9 +1,4 @@
-//! `skill_write` tool — lets the agent create or update SKILL.md files.
-//!
-//! This is what closes the self-improvement loop: after completing a task
-//! the agent can call this tool to persist what it learned as a skill.
-
-use async_trait::async_trait;
+//! `skill_write` tool -- lets the agent create or update SKILL.md files.
 use serde_json::Value;
 use tracing::info;
 

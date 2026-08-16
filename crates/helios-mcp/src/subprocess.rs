@@ -1,4 +1,4 @@
-//! Subprocess tool — wraps any process that speaks the helios tool protocol.
+//! Subprocess tool ï¿½ wraps any process that speaks the helios tool protocol.
 //!
 //! The protocol is simple newline-delimited JSON-RPC over stdin/stdout.
 //! A new process is spawned for every tool execution (stateless model).

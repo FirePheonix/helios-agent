@@ -1,0 +1,495 @@
+//! helios — a modular, self-improving AI agent.
+//!
+//! Usage:
+//!   helios                          # interactive REPL
+//!   helios "do this task"           # one-shot
+//!   helios install                  # interactive module installer
+//!   helios -m claude-opus-4-5       # choose model
+//!   helios -p anthropic             # choose provider
+//!   helios --resume <session-id>    # resume a session
+//!   helios --list                   # list recent sessions
+
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Context;
+use rustyline::DefaultEditor;
+use tracing::{info, warn};
+
+use helios_core::{Agent, AgentEvent, LoopConfig, Session, SessionStore, ToolRouter};
+use helios_config::{Config, ModuleConfig, helios_home};
+use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, openai::OpenAIConfig};
+use helios_tools::{TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool};
+use helios_mcp::discover_subprocess_tools;
+
+// ── Args ───────────────────────────────────────────────────────────────────
+
+struct Args {
+    model:    Option<String>,
+    provider: Option<String>,
+    resume:   Option<String>,
+    oneshot:  Option<String>,
+    list:     bool,
+    install:  bool,
+}
+
+fn parse_args() -> Args {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut a = Args { model: None, provider: None, resume: None,
+                       oneshot: None, list: false, install: false };
+    let mut i = 0;
+    while i < raw.len() {
+        match raw[i].as_str() {
+            "-m" | "--model"    => { i += 1; a.model    = raw.get(i).cloned(); }
+            "-p" | "--provider" => { i += 1; a.provider = raw.get(i).cloned(); }
+            "-r" | "--resume"   => { i += 1; a.resume   = raw.get(i).cloned(); }
+            "--list" | "-l"     => a.list    = true,
+            "install"           => a.install = true,
+            s if !s.starts_with('-') => {
+                a.oneshot = Some(raw[i..].join(" "));
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    a
+}
+
+// ── Provider helpers ────────────────────────────────────────────────────────
+
+fn detect_provider(cfg: &Config) -> String {
+    use std::env::var;
+    if var("ANTHROPIC_API_KEY").is_ok()     { return "anthropic".into(); }
+    if var("OPENAI_API_KEY").is_ok()        { return "openai".into(); }
+    if var("OPENROUTER_API_KEY").is_ok()    { return "openrouter".into(); }
+    if !cfg.effective_base_url().is_empty() { return "custom".into(); }
+    let home = dirs_next::home_dir().unwrap_or_default();
+    if home.join(".aws").join("credentials").exists() { return "bedrock".into(); }
+    "ollama".into()
+}
+
+fn default_model(provider: &str) -> &'static str {
+    match provider {
+        "anthropic"  => "claude-opus-4-5",
+        "bedrock"    => "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "openai"     => "gpt-4o",
+        "openrouter" => "openai/gpt-4o",
+        _            => "llama3.2",
+    }
+}
+
+async fn build_provider(
+    name: &str,
+    api_key: String,
+    base_url: String,
+) -> anyhow::Result<Arc<dyn helios_core::Provider>> {
+    Ok(match name {
+        "anthropic" => Arc::new(AnthropicProvider::new(api_key)),
+        "bedrock" => {
+            let region = if base_url.is_empty() { "us-east-1".into() } else { base_url };
+            Arc::new(BedrockProvider::new(region).await?)
+        }
+        "ollama" => {
+            let url = if base_url.is_empty() { "http://localhost:11434".into() } else { base_url };
+            Arc::new(OpenAIProvider::new(OpenAIConfig::ollama(url)))
+        }
+        "openrouter" => Arc::new(OpenAIProvider::new(OpenAIConfig::openrouter(api_key))),
+        _ => {
+            let config = if base_url.is_empty() {
+                OpenAIConfig::openai(api_key)
+            } else {
+                OpenAIConfig::custom(name.to_owned(), base_url, api_key)
+            };
+            Arc::new(OpenAIProvider::new(config))
+        }
+    })
+}
+
+// ── Install command ─────────────────────────────────────────────────────────
+
+async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
+    println!("\n\x1b[1;36m Helios — Module Installer\x1b[0m");
+    println!(" Toggle modules on/off. Press Enter to confirm each choice.\n");
+
+    let modules = &mut cfg.modules;
+
+    // Each module: (field_ref, name, description, currently_on)
+    let items: &mut [(&str, &str, &mut bool)] = &mut [
+        ("tools",   "Built-in tools       (terminal, read_file, write_file, web_fetch)", &mut modules.tools),
+        ("memory",  "Persistent memory    (remember facts, preferences across sessions)", &mut modules.memory),
+        ("skills",  "Skills & self-improve(SKILL.md loop — agent learns from every task)", &mut modules.skills),
+        ("mcp",     "MCP plugin tools     (auto-discover subprocess tools in ~/.helios/tools/)", &mut modules.mcp),
+        ("cron",    "Cron scheduler       (run prompts on a schedule — stub, coming soon)", &mut modules.cron),
+        ("gateway", "Platform gateway     (Telegram, Discord, Slack — stub, coming soon)", &mut modules.gateway),
+    ];
+
+    let mut rl = DefaultEditor::new()?;
+
+    for (_, label, enabled) in items.iter_mut() {
+        let status = if **enabled { "\x1b[32m[ON] \x1b[0m" } else { "\x1b[2m[off]\x1b[0m" };
+        let prompt = format!(" {} {}  (y=on / n=off / Enter=keep): ", status, label);
+        match rl.readline(&prompt) {
+            Ok(line) => match line.trim() {
+                "y" | "yes" | "1" => **enabled = true,
+                "n" | "no"  | "0" => **enabled = false,
+                _ => {}  // keep current
+            },
+            Err(_) => break,
+        }
+    }
+
+    // Memory backend selection
+    if cfg.modules.memory {
+        println!("\n Memory backend:");
+        println!("  1) sqlite    — local SQLite (default, zero setup)");
+        println!("  2) obsidian  — append to your Obsidian vault");
+        println!("  3) external  — custom subprocess (any language)");
+        match rl.readline(" Choose [1/2/3, Enter=keep]: ") {
+            Ok(line) => match line.trim() {
+                "2" | "obsidian" => {
+                    cfg.memory.backend = helios_config::MemoryBackend::Obsidian;
+                    if let Ok(path) = rl.readline(" Vault path (e.g. ~/Documents/Obsidian): ") {
+                        cfg.memory.path = path.trim().to_owned();
+                    }
+                }
+                "3" | "external" => {
+                    cfg.memory.backend = helios_config::MemoryBackend::External;
+                    if let Ok(cmd) = rl.readline(" Command (e.g. python3 ~/.helios/memory_backend.py): ") {
+                        cfg.memory.path = cmd.trim().to_owned();
+                    }
+                }
+                _ => { cfg.memory.backend = helios_config::MemoryBackend::Sqlite; }
+            },
+            Err(_) => {}
+        }
+    }
+
+    cfg.save()?;
+
+    println!("\n\x1b[1;32m Configuration saved to {}/config.toml\x1b[0m\n",
+             helios_home().display());
+
+    // Print summary
+    println!(" Active modules:");
+    let m = &cfg.modules;
+    let tick = |on: bool| if on { "\x1b[32m[ok]\x1b[0m" } else { "\x1b[2m�-\x1b[0m" };
+    println!("  {} tools    {} memory   {} skills", tick(m.tools), tick(m.memory), tick(m.skills));
+    println!("  {} mcp      {} cron     {} gateway", tick(m.mcp), tick(m.cron), tick(m.gateway));
+    println!();
+    Ok(())
+}
+
+// ── Event display ──────────────────────────────────────────────────────────
+
+fn print_event(event: &AgentEvent) {
+    match event {
+        AgentEvent::TextDelta { text } => {
+            print!("{text}");
+            let _ = io::stdout().flush();
+        }
+        AgentEvent::Thinking { text } => {
+            print!("\x1b[2m{text}\x1b[0m");
+            let _ = io::stdout().flush();
+        }
+        AgentEvent::ToolStart { name, args } => {
+            let preview: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
+            let short = serde_json::to_string(&preview).unwrap_or_default();
+            let short = if short.len() > 80 { &short[..80] } else { &short };
+            println!("\n\x1b[33m[tool] {name}\x1b[0m {short}");
+        }
+        AgentEvent::ToolDone { name, result_len } => {
+            println!("\x1b[2m       → {name} done ({result_len} chars)\x1b[0m");
+        }
+        AgentEvent::TurnComplete { iteration, usage } => {
+            if let Some(u) = usage {
+                print!("\x1b[2m [iter {iteration} | in:{} out:{}]\x1b[0m",
+                       u.prompt_tokens, u.completion_tokens);
+            }
+        }
+        AgentEvent::Done { .. } => { println!(); }
+        AgentEvent::Error { message } => {
+            eprintln!("\x1b[31merror: {message}\x1b[0m");
+        }
+    }
+}
+
+// ── System prompt ──────────────────────────────────────────────────────────
+
+async fn build_system_prompt(
+    cfg: &Config,
+    memory_block: Option<String>,
+    skills_block: Option<String>,
+) -> String {
+    let mut prompt = format!(
+        "You are Helios, a helpful AI assistant with access to tools.\n\
+         Be concise and direct. When you use tools, briefly explain what you are doing.\n\n\
+         Date: {}\nOS: {}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M"),
+        std::env::consts::OS,
+    );
+
+    if let Some(mem) = memory_block {
+        if !mem.is_empty() { prompt.push_str(&mem); }
+    }
+    if let Some(skills) = skills_block {
+        if !skills.is_empty() { prompt.push_str(&skills); }
+    }
+
+    // Remind the agent about skill writing if skills module is on
+    if cfg.modules.skills {
+        prompt.push_str(
+            "\n\nAfter completing a non-trivial task, use the `skill_write` tool \
+             to record what you learned as a reusable skill."
+        );
+    }
+
+    prompt
+}
+
+// ── Main ───────────────────────────────────────────────────────────────────
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_env("HELIOS_LOG")
+                .add_directive("helios=info".parse().unwrap())
+        )
+        .with_target(false)
+        .compact()
+        .init();
+
+    let args    = parse_args();
+    let mut cfg = Config::load();
+
+    // ── helios install ────────────────────────────────────────────────────
+    if args.install {
+        return run_install(&mut cfg).await;
+    }
+
+    // ── Provider ──────────────────────────────────────────────────────────
+    let provider_name = {
+        let from_arg = args.provider.as_deref().unwrap_or("").to_lowercase();
+        let from_env = cfg.effective_provider();
+        if !from_arg.is_empty() { from_arg }
+        else if !from_env.is_empty() { from_env }
+        else { detect_provider(&cfg) }
+    };
+
+    let cfg_model = cfg.effective_model();
+    let model = args.model.as_deref()
+        .or_else(|| if cfg_model.is_empty() { None } else { Some(cfg_model.as_str()) })
+        .unwrap_or_else(|| default_model(&provider_name))
+        .to_owned();
+
+    let provider = build_provider(
+        &provider_name,
+        cfg.effective_api_key(),
+        cfg.effective_base_url(),
+    ).await?;
+
+    info!("provider={} model={}", provider_name, model);
+
+    // ── Tool router ───────────────────────────────────────────────────────
+    let mut tools = ToolRouter::new();
+
+    // Built-in tools (always registered if tools module is on)
+    if cfg.modules.tools {
+        tools.register(TerminalTool::default());
+        tools.register(ReadFileTool::default());
+        tools.register(WriteFileTool::default());
+        tools.register(WebSearchTool::default());
+    }
+
+    // MCP / subprocess plugin tools
+    if cfg.modules.mcp {
+        let plugin_dir = if cfg.plugin_dir.is_empty() {
+            helios_home().join("tools")
+        } else {
+            PathBuf::from(&cfg.plugin_dir)
+        };
+        if plugin_dir.exists() {
+            let plugins = discover_subprocess_tools(&plugin_dir).await;
+            info!("discovered {} MCP plugin tools", plugins.len());
+            for p in plugins { tools.register_boxed(Box::new(p)); }
+        }
+    }
+
+    // skills tool: skill_write
+    // We register it as a raw ToolSchema injection via a thin wrapper
+    if cfg.modules.skills {
+        tools.register(SkillWriteToolWrapper);
+    }
+
+    // ── Memory ────────────────────────────────────────────────────────────
+    let memory_block = if cfg.modules.memory {
+        let mem = helios_memory::build(&cfg);
+        Some(mem.system_prompt_block().await)
+    } else {
+        None
+    };
+
+    // ── Skills ────────────────────────────────────────────────────────────
+    let skills_block = if cfg.modules.skills {
+        let loader = helios_skills::SkillLoader::new(
+            if cfg.skills_dir.is_empty() { None } else { Some(&cfg.skills_dir) }
+        );
+        Some(loader.system_prompt_block().await)
+    } else {
+        None
+    };
+
+    // ── Session store ─────────────────────────────────────────────────────
+    let db_path = helios_home().join("state.db");
+    std::fs::create_dir_all(db_path.parent().unwrap())?;
+    let store = Arc::new(SessionStore::open(&db_path)?);
+
+    // ── --list ────────────────────────────────────────────────────────────
+    if args.list {
+        let sessions = store.list_sessions(20)?;
+        if sessions.is_empty() {
+            println!("No sessions yet.");
+        } else {
+            println!("{:<38}  {:<22}  {}", "ID", "Model", "Title");
+            println!("{}", "-".repeat(80));
+            for s in sessions {
+                println!("{:<38}  {:<22}  {}",
+                    &s.id[..36.min(s.id.len())],
+                    &s.model[..22.min(s.model.len())],
+                    s.title.as_deref().unwrap_or("(untitled)"));
+            }
+        }
+        return Ok(());
+    }
+
+    // ── Agent ─────────────────────────────────────────────────────────────
+    let system_prompt = build_system_prompt(&cfg, memory_block, skills_block).await;
+
+    let loop_cfg = LoopConfig {
+        model,
+        max_iterations: cfg.max_iterations,
+        max_tokens:     cfg.max_tokens,
+        temperature:    None,
+    };
+    let mut agent = Agent::new(provider, tools, store.clone(), loop_cfg);
+
+    // ── Session ────────────────────────────────────────────────────────────
+    let mut session = if let Some(sid) = &args.resume {
+        let row = store.get_session(sid)?
+            .with_context(|| format!("session not found: {sid}"))?;
+        let messages = store.load_messages(sid)?;
+        println!("Resuming session {} ({} messages)", sid, messages.len());
+        Session {
+            id:            sid.clone(),
+            messages,
+            system_prompt: row.system_prompt.unwrap_or_else(|| system_prompt.clone()),
+            input_tokens:  row.input_tokens as u64,
+            output_tokens: row.output_tokens as u64,
+        }
+    } else {
+        Session::new(system_prompt, &agent.config.model)
+    };
+
+    // ── One-shot ───────────────────────────────────────────────────────────
+    if let Some(input) = args.oneshot {
+        agent.run(&mut session, &input, &mut |e| print_event(&e)).await?;
+        println!();
+        maybe_run_curator(&cfg).await;
+        return Ok(());
+    }
+
+    // ── Interactive REPL ───────────────────────────────────────────────────
+    let mods = active_modules_str(&cfg.modules);
+    println!("helios  model: {}  provider: {}  modules: {}",
+             agent.config.model, provider_name, mods);
+    println!("Type your message. /exit to quit. /sessions to list.\n");
+
+    let mut rl = DefaultEditor::new()?;
+    loop {
+        match rl.readline("you> ") {
+            Ok(line) => {
+                let input = line.trim().to_owned();
+                if input.is_empty() { continue; }
+                match input.as_str() {
+                    "/exit" | "/quit" => break,
+                    "/sessions" => {
+                        let sessions = store.list_sessions(10)?;
+                        for s in sessions {
+                            println!("  {} — {}", s.id, s.title.as_deref().unwrap_or("untitled"));
+                        }
+                        continue;
+                    }
+                    "/install" => {
+                        run_install(&mut cfg).await?;
+                        continue;
+                    }
+                    _ => {}
+                }
+                let _ = rl.add_history_entry(&input);
+                println!();
+                agent.run(&mut session, &input, &mut |e| print_event(&e)).await?;
+                println!();
+            }
+            Err(rustyline::error::ReadlineError::Interrupted) |
+            Err(rustyline::error::ReadlineError::Eof) => break,
+            Err(e) => { warn!("readline: {e}"); break; }
+        }
+    }
+
+    println!("\nSession: {}", session.id);
+    println!("Tokens:  in={} out={}", session.input_tokens, session.output_tokens);
+
+    maybe_run_curator(&cfg).await;
+    Ok(())
+}
+
+// ── Curator on exit ─────────────────────────────────────────────────────────
+
+async fn maybe_run_curator(cfg: &Config) {
+    if cfg.modules.skills {
+        tokio::spawn(async {
+            helios_skills::Curator::default().run().await;
+        });
+    }
+}
+
+// ── Module display ──────────────────────────────────────────────────────────
+
+fn active_modules_str(m: &ModuleConfig) -> String {
+    let mut parts = Vec::new();
+    if m.tools   { parts.push("tools"); }
+    if m.memory  { parts.push("memory"); }
+    if m.skills  { parts.push("skills"); }
+    if m.mcp     { parts.push("mcp"); }
+    if m.cron    { parts.push("cron"); }
+    if m.gateway { parts.push("gateway"); }
+    if parts.is_empty() { "none".into() } else { parts.join("+") }
+}
+
+// ── skill_write tool wrapper ────────────────────────────────────────────────
+
+/// Thin wrapper so `skill_write` appears as a proper Tool in the router.
+struct SkillWriteToolWrapper;
+
+#[async_trait::async_trait]
+impl helios_core::Tool for SkillWriteToolWrapper {
+    fn name(&self) -> &str { "skill_write" }
+    fn toolset(&self) -> &str { "skills" }
+
+    fn schema(&self) -> helios_core::ToolSchema {
+        // Extract the inner function schema from the full API value
+        let v = helios_skills::SkillWriteTool::schema_json();
+        helios_core::ToolSchema {
+            name:        "skill_write".into(),
+            description: v["function"]["description"].as_str()
+                .unwrap_or("Write a SKILL.md file").to_owned(),
+            parameters:  v["function"]["parameters"].clone(),
+        }
+    }
+
+    async fn run(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        helios_skills::SkillWriteTool::run(&args).await
+    }
+}

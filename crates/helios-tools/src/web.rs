@@ -1,4 +1,4 @@
-//! Web tool — fetch a URL and return its text content.
+//! Web tool - fetch a URL and return its text content.
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -63,7 +63,7 @@ impl Tool for WebSearchTool {
 
         let text = resp.text().await.unwrap_or_default();
 
-        // Very basic HTML strip — remove tags for readability
+        // Very basic HTML strip - remove tags for readability
         let body = if content_type.contains("html") {
             strip_html(&text)
         } else {

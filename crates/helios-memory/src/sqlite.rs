@@ -116,15 +116,17 @@ impl Memory for SqliteMemory {
                 "SELECT key, content, tag, stored_at FROM memories
                  WHERE tag = ?1 ORDER BY stored_at DESC LIMIT ?2"
             )?;
-            stmt.query_map(params![tag, limit], row_to_entry)?
-                .collect::<Result<Vec<_>, _>>()?
+            let rows = stmt.query_map(params![tag, limit], row_to_entry)?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
         } else {
             let mut stmt = conn.prepare(
                 "SELECT key, content, tag, stored_at FROM memories
                  ORDER BY stored_at DESC LIMIT ?1"
             )?;
-            stmt.query_map(params![limit], row_to_entry)?
-                .collect::<Result<Vec<_>, _>>()?
+            let rows = stmt.query_map(params![limit], row_to_entry)?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
         };
 
         Ok(rows)

@@ -1,4 +1,4 @@
-//! File tools — read and write files.
+//! File tools - read and write files.
 
 use async_trait::async_trait;
 use serde_json::Value;
