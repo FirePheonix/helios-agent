@@ -54,17 +54,22 @@ pub struct LoopConfig {
     pub compression:    CompressionConfig,
     /// Error recovery settings
     pub recovery:       RecoveryConfig,
+    /// When true, allow one extra "grace" iteration after max_iterations is
+    /// reached IF the last turn ended with pending tool calls. This prevents
+    /// the agent from being cut off mid-tool-chain without a final answer.
+    pub iteration_grace: bool,
 }
 
 impl Default for LoopConfig {
     fn default() -> Self {
         Self {
-            model:          String::from("gpt-4o"),
-            max_iterations: 50,
-            max_tokens:     8192,
-            temperature:    None,
-            compression:    CompressionConfig::default(),
-            recovery:       RecoveryConfig::default(),
+            model:           String::from("gpt-4o"),
+            max_iterations:  50,
+            max_tokens:      8192,
+            temperature:     None,
+            compression:     CompressionConfig::default(),
+            recovery:        RecoveryConfig::default(),
+            iteration_grace: true,
         }
     }
 }
@@ -155,10 +160,12 @@ impl Agent {
 
         session.messages.push(Message::user(user_input));
 
-        let mut iterations      = 0usize;
-        let mut final_text      = String::new();
-        let mut nudge_count     = 0usize;   // empty/dropped-tool nudges this turn
-        let mut provider_errors = 0usize;   // consecutive provider errors
+        let mut iterations        = 0usize;
+        let mut final_text        = String::new();
+        let mut nudge_count       = 0usize;   // empty/dropped-tool nudges this turn
+        let mut provider_errors   = 0usize;   // consecutive provider errors
+        let mut last_had_tool_calls = false;  // was last turn a tool-call turn?
+        let mut grace_used        = false;    // grace iteration consumed?
 
         loop {
             if self.interrupt.load(Ordering::Relaxed) {
@@ -166,8 +173,17 @@ impl Agent {
                 break;
             }
             if iterations >= self.config.max_iterations {
-                warn!("max iterations ({}) reached", self.config.max_iterations);
-                break;
+                // Grace call: if the last turn produced tool calls and we haven't
+                // used the grace yet, allow one more iteration so the agent can
+                // produce a final text response instead of being cut off silently.
+                if self.config.iteration_grace && last_had_tool_calls && !grace_used {
+                    grace_used = true;
+                    warn!("max iterations ({}) reached — allowing one grace iteration to finish tool chain",
+                          self.config.max_iterations);
+                } else {
+                    warn!("max iterations ({}) reached", self.config.max_iterations);
+                    break;
+                }
             }
             iterations += 1;
             debug!("iteration {}", iterations);
@@ -350,6 +366,7 @@ impl Agent {
 
             // ── Text-only response: done ──────────────────────────────────
             if turn.tool_calls.is_empty() {
+                last_had_tool_calls = false;
                 session.messages.push(Message::assistant(&turn.text, None));
                 final_text = turn.text.clone();
                 on_event(AgentEvent::Done { text: turn.text });
@@ -362,6 +379,7 @@ impl Agent {
             // The role-alternation invariant:
             //   assistant(tool_calls) → tool → tool → assistant → ...
             // Violating this causes a 400 from most providers.
+            last_had_tool_calls = true;
             let tool_calls = finalize_tool_calls(turn.tool_calls)?;
             session.messages.push(
                 Message::assistant(&turn.text, Some(tool_calls.clone()))

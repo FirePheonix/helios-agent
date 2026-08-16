@@ -483,12 +483,13 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let loop_cfg = LoopConfig {
-        model:         model.clone(),
-        max_iterations: cfg.max_iterations,
-        max_tokens:     cfg.max_tokens,
-        temperature:    None,
-        compression:    compression_cfg.clone(),
-        recovery:       recovery_cfg,
+        model:           model.clone(),
+        max_iterations:  cfg.max_iterations,
+        max_tokens:      cfg.max_tokens,
+        temperature:     None,
+        compression:     compression_cfg.clone(),
+        recovery:        recovery_cfg,
+        iteration_grace: true,
     };
 
     // delegate_task: lets the agent spawn a focused child agent.
