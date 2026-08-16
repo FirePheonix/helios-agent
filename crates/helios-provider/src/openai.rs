@@ -60,17 +60,26 @@ impl OpenAIConfig {
 // -- Provider ---------------------------------------------------------------
 
 pub struct OpenAIProvider {
-    config: OpenAIConfig,
-    client: Client,
+    config:  OpenAIConfig,
+    client:  Client,
+    /// HTTP request timeout (set per-model at construction time).
+    timeout: std::time::Duration,
 }
 
 impl OpenAIProvider {
     pub fn new(config: OpenAIConfig) -> Self {
+        // Default 300s; callers use with_timeout() for reasoning models
+        Self::with_timeout(config, std::time::Duration::from_secs(300))
+    }
+
+    /// Create with an explicit timeout — use `model_timeout::request_timeout(model)`.
+    pub fn with_timeout(config: OpenAIConfig, timeout: std::time::Duration) -> Self {
         Self {
             client: Client::builder()
-                .timeout(std::time::Duration::from_secs(300))
+                .timeout(timeout)
                 .build()
                 .expect("Failed to build HTTP client"),
+            timeout,
             config,
         }
     }

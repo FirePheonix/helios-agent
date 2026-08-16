@@ -28,6 +28,7 @@ use helios_core::{
 use helios_config::{Config, ModuleConfig, helios_home};
 use helios_tools::GuardrailPolicy;
 use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, GeminiProvider, openai::OpenAIConfig};
+use helios_provider::request_timeout as model_request_timeout;
 use helios_tools::{
     TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, SessionSearchTool,
     GuardrailChecker, GuardrailDecision,
@@ -116,10 +117,12 @@ fn default_model(provider: &str) -> &'static str {
 }
 
 async fn build_provider(
-    name: &str,
+    name:    &str,
+    model:   &str,
     api_key: String,
     base_url: String,
 ) -> anyhow::Result<Arc<dyn helios_core::Provider>> {
+    let timeout = model_request_timeout(model);
     Ok(match name {
         "anthropic" => Arc::new(AnthropicProvider::new(api_key)),
         "bedrock" => {
@@ -127,19 +130,19 @@ async fn build_provider(
             Arc::new(BedrockProvider::new(region).await?)
         }
         "gemini" => Arc::new(GeminiProvider::new(api_key)),
-        "groq"   => Arc::new(OpenAIProvider::new(OpenAIConfig::groq(api_key))),
+        "groq"   => Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::groq(api_key), timeout)),
         "ollama" => {
             let url = if base_url.is_empty() { "http://localhost:11434".into() } else { base_url };
-            Arc::new(OpenAIProvider::new(OpenAIConfig::ollama(url)))
+            Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::ollama(url), timeout))
         }
-        "openrouter" => Arc::new(OpenAIProvider::new(OpenAIConfig::openrouter(api_key))),
+        "openrouter" => Arc::new(OpenAIProvider::with_timeout(OpenAIConfig::openrouter(api_key), timeout)),
         _ => {
             let config = if base_url.is_empty() {
                 OpenAIConfig::openai(api_key)
             } else {
                 OpenAIConfig::custom(name.to_owned(), base_url, api_key)
             };
-            Arc::new(OpenAIProvider::new(config))
+            Arc::new(OpenAIProvider::with_timeout(config, timeout))
         }
     })
 }
@@ -372,6 +375,7 @@ async fn main() -> anyhow::Result<()> {
 
     let provider = build_provider(
         &provider_name,
+        &model,
         cfg.effective_api_key(),
         cfg.effective_base_url(),
     ).await?;
