@@ -31,6 +31,7 @@ use helios_provider::{AnthropicProvider, BedrockProvider, OpenAIProvider, Gemini
 use helios_provider::request_timeout as model_request_timeout;
 use helios_tools::{
     TerminalTool, ReadFileTool, WriteFileTool, WebSearchTool, SessionSearchTool,
+    ListProcessesTool, KillProcessTool, ProcessRegistry,
     GuardrailChecker, GuardrailDecision,
 };
 use helios_mcp::discover_subprocess_tools;
@@ -387,7 +388,10 @@ async fn main() -> anyhow::Result<()> {
 
     // Built-in tools (always registered if tools module is on)
     if cfg.modules.tools {
-        tools.register(TerminalTool::default());
+        let proc_registry = ProcessRegistry::new();
+        tools.register(TerminalTool     { registry: proc_registry.clone() });
+        tools.register(ListProcessesTool { registry: proc_registry.clone() });
+        tools.register(KillProcessTool  { registry: proc_registry });
         tools.register(ReadFileTool::default());
         tools.register(WriteFileTool::default());
         tools.register(WebSearchTool::default());
