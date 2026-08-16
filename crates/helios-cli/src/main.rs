@@ -564,36 +564,17 @@ async fn main() -> anyhow::Result<()> {
             Ok(line) => {
                 let input = line.trim().to_owned();
                 if input.is_empty() { continue; }
-                match input.as_str() {
-                    "/exit" | "/quit" => break,
-                    "/help" => {
-                        eprintln!("\x1b[1mCommands:\x1b[0m");
-                        eprintln!("  /exit /quit     exit helios");
-                        eprintln!("  /sessions       list 10 most recent sessions");
-                        eprintln!("  /install        re-run the module installer");
-                        eprintln!("  /help           show this message");
-                        eprintln!("\x1b[1mCLI flags:\x1b[0m");
-                        eprintln!("  -m <model>      choose model");
-                        eprintln!("  -p <provider>   choose provider");
-                        eprintln!("  --resume <id>   resume a past session");
-                        eprintln!("  --list          list recent sessions");
-                        eprintln!("  --yolo          skip guardrail confirmations");
-                        continue;
-                    }
-                    "/sessions" => {
-                        let sessions = store.list_sessions(10)?;
-                        for s in sessions {
-                            println!("  {} — {}", s.id, s.title.as_deref().unwrap_or("untitled"));
-                        }
-                        continue;
-                    }
-                    "/install" => {
-                        run_install(&mut cfg).await?;
-                        println!("\x1b[33m[helios] Restart required for module changes to take effect.\x1b[0m");
-                        continue;
-                    }
-                    _ => {}
+
+                // ── Slash commands ────────────────────────────────────────
+                if input.starts_with('/') {
+                    let handled = handle_slash(
+                        &input, &mut cfg, &store, &session,
+                        &agent, &provider_name,
+                    ).await;
+                    if handled == SlashResult::Exit { break; }
+                    if handled != SlashResult::NotACommand { continue; }
                 }
+
                 let _ = rl.add_history_entry(&input);
                 println!();
                 agent.run(&mut session, &input, &mut |e| {
@@ -676,8 +657,417 @@ async fn maybe_run_background(
     let _ = review_task.await;
 }
 
-// ── Module display ──────────────────────────────────────────────────────────
+// ── Slash commands ──────────────────────────────────────────────────────────
 
+#[derive(PartialEq)]
+enum SlashResult {
+    /// Command handled, continue the REPL loop
+    Handled,
+    /// User typed /exit or /quit
+    Exit,
+    /// Not a recognised slash command — pass to agent
+    NotACommand,
+}
+
+async fn handle_slash(
+    input:         &str,
+    cfg:           &mut Config,
+    store:         &helios_core::SessionStore,
+    session:       &Session,
+    agent:         &Agent,
+    provider_name: &str,
+) -> SlashResult {
+    // Split into command + args
+    let mut parts = input.splitn(2, ' ');
+    let cmd  = parts.next().unwrap_or("").to_lowercase();
+    let args = parts.next().unwrap_or("").trim();
+
+    let b  = "\x1b[1m";
+    let d  = "\x1b[2m";
+    let r  = "\x1b[0m";
+    let cy = "\x1b[96m";
+    let yw = "\x1b[93m";
+    let gr = "\x1b[92m";
+    let rd = "\x1b[91m";
+    let mg = "\x1b[95m";
+
+    match cmd.as_str() {
+
+        // ── Session ───────────────────────────────────────────────────────
+
+        "/exit" | "/quit" | "/q" => return SlashResult::Exit,
+
+        "/sessions" | "/history" => {
+            let sessions = store.list_sessions(20).unwrap_or_default();
+            if sessions.is_empty() {
+                eprintln!("  {d}No sessions yet.{r}");
+            } else {
+                eprintln!("\n  {b}Recent sessions{r}");
+                eprintln!("  {d}{}{r}", "-".repeat(74));
+                for s in &sessions {
+                    let title = s.title.as_deref().unwrap_or("(untitled)");
+                    let id    = &s.id[..s.id.len().min(36)];
+                    let model = &s.model[..s.model.len().min(26)];
+                    eprintln!("  {cy}{id}{r}  {d}{model:26}{r}  {title}");
+                }
+                eprintln!("\n  {d}helios --resume <id>  to continue a session{r}");
+            }
+        }
+
+        "/status" => {
+            eprintln!("\n  {b}Session status{r}");
+            eprintln!("  {d}{}{r}", "-".repeat(50));
+            eprintln!("  {b}session {r} {cy}{}{r}", session.id);
+            eprintln!("  {b}model   {r} {yw}{}{r}", agent.config.model);
+            eprintln!("  {b}provider{r} {yw}{provider_name}{r}");
+            eprintln!("  {b}messages{r} {}", session.messages.len());
+            eprintln!("  {b}tokens  {r} in={} out={}", session.input_tokens, session.output_tokens);
+            eprintln!("  {b}tools   {r} {} registered", agent.tools.tool_count());
+            let iter = agent.config.max_iterations;
+            let ctx  = agent.config.compression.context_window;
+            eprintln!("  {b}limits  {r} max_iterations={iter}  context_window={ctx}");
+        }
+
+        "/clear" => {
+            // Clear terminal screen
+            eprint!("\x1b[2J\x1b[H");
+        }
+
+        "/compact" | "/compress" => {
+            eprintln!("  {yw}Context compression runs automatically when the session approaches {:.0}% of the {}-token context window.{r}",
+                agent.config.compression.threshold_pct * 100.0,
+                agent.config.compression.context_window);
+            eprintln!("  {d}Current message count: {}  Estimated tokens: ~{}{r}",
+                session.messages.len(),
+                helios_core::TokenEstimator::estimate(&session.system_prompt, &session.messages));
+        }
+
+        "/new" => {
+            eprintln!("  {yw}Start a new terminal session to get a fresh conversation.{r}");
+            eprintln!("  {d}Your current session ({}) is saved and resumable.{r}", &session.id[..16]);
+        }
+
+        // ── Tools ─────────────────────────────────────────────────────────
+
+        "/tools" => {
+            eprintln!("\n  {b}Registered tools{r}  ({yw}{}{r} total)\n", agent.tools.tool_count());
+            let schemas = agent.tools.api_schemas().await;
+            // Group by toolset
+            let mut by_set: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+            for s in &schemas {
+                // toolset is not in the schema wire format, use name prefix heuristic
+                let name = s["function"]["name"].as_str().unwrap_or("?");
+                let desc = s["function"]["description"].as_str().unwrap_or("");
+                let short_desc = if desc.len() > 60 { &desc[..60] } else { desc };
+                by_set.entry("tools".into()).or_default()
+                    .push(format!("  {gr}{name:20}{r}  {d}{short_desc}{r}"));
+            }
+            for line in by_set.values().flatten() {
+                eprintln!("{line}");
+            }
+            if !cfg.modules.mcp {
+                eprintln!("\n  {d}MCP plugins disabled. Run /install to enable ~/.helios/tools/ discovery.{r}");
+            }
+        }
+
+        "/tool" => {
+            // /tool <name> — show schema for a specific tool
+            if args.is_empty() {
+                eprintln!("  Usage: /tool <name>");
+            } else {
+                let schemas = agent.tools.api_schemas().await;
+                let found = schemas.iter().find(|s| {
+                    s["function"]["name"].as_str().unwrap_or("") == args
+                });
+                match found {
+                    Some(s) => {
+                        let params = serde_json::to_string_pretty(&s["function"]["parameters"])
+                            .unwrap_or_default();
+                        eprintln!("\n  {b}{}{r}", args);
+                        eprintln!("  {}", s["function"]["description"].as_str().unwrap_or(""));
+                        eprintln!("\n{params}");
+                    }
+                    None => eprintln!("  {rd}Tool '{args}' not found.{r}"),
+                }
+            }
+        }
+
+        // ── Model / Provider ──────────────────────────────────────────────
+
+        "/model" => {
+            if args.is_empty() {
+                // Show current + options
+                eprintln!("\n  {b}Current model{r}  {yw}{}{r}", agent.config.model);
+                eprintln!("  {b}Provider     {r}  {yw}{provider_name}{r}\n");
+                eprintln!("  {b}Change with:{r}");
+                eprintln!("  {d}  Restart helios with -m <model> -p <provider>{r}");
+                eprintln!("  {d}  Or set in ~/.helios/config.toml{r}\n");
+                eprintln!("  {b}Provider defaults:{r}");
+                eprintln!("  {d}  anthropic    claude-opus-4-5{r}");
+                eprintln!("  {d}  openai       gpt-4o{r}");
+                eprintln!("  {d}  bedrock      us.anthropic.claude-haiku-4-5-20251001-v1:0{r}");
+                eprintln!("  {d}  gemini       gemini-2.5-flash{r}");
+                eprintln!("  {d}  groq         llama-3.3-70b-versatile{r}");
+                eprintln!("  {d}  ollama       llama3.2{r}");
+            } else {
+                eprintln!("  {yw}Model switching mid-session is not yet supported.{r}");
+                eprintln!("  {d}Restart with: helios -m {args}{r}");
+            }
+        }
+
+        "/provider" => {
+            eprintln!("\n  {b}Active provider{r}  {yw}{provider_name}{r}");
+            eprintln!("  {b}Active model   {r}  {yw}{}{r}\n", agent.config.model);
+            eprintln!("  {d}Restart with: helios -p <provider>{r}");
+        }
+
+        // ── Skills ────────────────────────────────────────────────────────
+
+        "/skills" => {
+            if !cfg.modules.skills {
+                eprintln!("  {yw}Skills module is disabled. Run /install to enable it.{r}");
+            } else {
+                let skills_dir = helios_config::helios_home().join("skills");
+                if !skills_dir.exists() {
+                    eprintln!("  {d}No skills directory yet (~/.helios/skills/).{r}");
+                    eprintln!("  {d}Skills are created automatically after sessions.{r}");
+                } else {
+                    let loader = helios_skills::SkillLoader::new(
+                        if cfg.skills_dir.is_empty() { None } else { Some(&cfg.skills_dir) }
+                    );
+                    let skills = loader.load_active().await;
+                    if skills.is_empty() {
+                        eprintln!("  {d}No active skills yet.{r}");
+                    } else {
+                        eprintln!("\n  {b}Active skills{r}  ({mg}{}{r} loaded)\n", skills.len());
+                        for s in &skills {
+                            let tags = if s.meta.tags.is_empty() {
+                                String::new()
+                            } else {
+                                format!("  {d}[{}]{r}", s.meta.tags.join(", "))
+                            };
+                            eprintln!("  {gr}{:28}{r}  {}{tags}",
+                                s.meta.name,
+                                &s.meta.description[..s.meta.description.len().min(45)]);
+                        }
+                    }
+                }
+                if args == "archive" || args == "archived" {
+                    let archive = helios_config::helios_home().join("skills").join(".archive");
+                    if archive.exists() {
+                        let count = std::fs::read_dir(&archive).map(|r| r.count()).unwrap_or(0);
+                        eprintln!("\n  {d}{} skills archived in ~/.helios/skills/.archive/{r}", count);
+                    }
+                }
+            }
+        }
+
+        "/skill" => {
+            // /skill <name> — show full content of a specific skill
+            if !cfg.modules.skills || args.is_empty() {
+                eprintln!("  Usage: /skill <name>");
+            } else {
+                let loader = helios_skills::SkillLoader::new(
+                    if cfg.skills_dir.is_empty() { None } else { Some(&cfg.skills_dir) }
+                );
+                match loader.get_skill(args).await {
+                    Some(skill) => {
+                        eprintln!("\n  {b}{}{r}  v{}", skill.meta.name, skill.meta.version);
+                        eprintln!("  {d}{}{r}", skill.meta.description);
+                        if !skill.meta.tags.is_empty() {
+                            eprintln!("  {d}tags: {}{r}", skill.meta.tags.join(", "));
+                        }
+                        eprintln!("\n{}", skill.body);
+                    }
+                    None => eprintln!("  {rd}Skill '{args}' not found.{r}"),
+                }
+            }
+        }
+
+        "/learn" => {
+            eprintln!("  {yw}To create a skill, describe what you want to learn and ask helios to write a skill for it.{r}");
+            eprintln!("  {d}Example: 'Write a skill for how to set up a Rust project from scratch'{r}");
+            eprintln!("  {d}Or skills are created automatically after non-trivial sessions.{r}");
+        }
+
+        "/curator" => {
+            if !cfg.modules.skills {
+                eprintln!("  {yw}Skills module is disabled. Run /install to enable it.{r}");
+            } else {
+                eprintln!("  {d}Running curator (stale > 30d, archive > 90d)...{r}");
+                helios_skills::Curator::default().run().await;
+                eprintln!("  {gr}Curator complete.{r}");
+            }
+        }
+
+        // ── Memory ────────────────────────────────────────────────────────
+
+        "/memory" => {
+            if !cfg.modules.memory {
+                eprintln!("  {yw}Memory module is disabled. Run /install to enable it.{r}");
+            } else {
+                let mem = helios_memory::build(cfg);
+                let entries = mem.search(helios_memory::MemoryQuery::all(50)).await
+                    .unwrap_or_default();
+                if entries.is_empty() {
+                    eprintln!("  {d}No memories stored yet.{r}");
+                    eprintln!("  {d}Ask helios to 'remember' something, or use memory_store.{r}");
+                } else {
+                    eprintln!("\n  {b}Stored memories{r}  ({mg}{}{r} entries)\n", entries.len());
+                    for e in &entries {
+                        let tag_str = e.tag.as_deref().map(|t| format!(" {d}[{t}]{r}")).unwrap_or_default();
+                        eprintln!("  {cy}{:30}{r}  {}{tag_str}",
+                            &e.key[..e.key.len().min(30)],
+                            &e.content[..e.content.len().min(50)]);
+                    }
+                }
+            }
+        }
+
+        "/memory-search" | "/ms" => {
+            if !cfg.modules.memory || args.is_empty() {
+                eprintln!("  Usage: /memory-search <keyword>");
+            } else {
+                let mem = helios_memory::build(cfg);
+                let results = mem.search(helios_memory::MemoryQuery::keyword(args)).await
+                    .unwrap_or_default();
+                if results.is_empty() {
+                    eprintln!("  {d}No memories found for '{args}'.{r}");
+                } else {
+                    for e in &results {
+                        eprintln!("  {cy}{}{r}  {}", e.key, e.content);
+                    }
+                }
+            }
+        }
+
+        // ── Config / modules ──────────────────────────────────────────────
+
+        "/config" => {
+            eprintln!("\n  {b}Configuration{r}  {d}(~/.helios/config.toml){r}\n");
+            eprintln!("  {b}provider       {r} {yw}{}{r}", cfg.effective_provider());
+            eprintln!("  {b}model          {r} {yw}{}{r}", agent.config.model);
+            eprintln!("  {b}max_iterations {r} {}", cfg.max_iterations);
+            eprintln!("  {b}max_tokens     {r} {}", cfg.max_tokens);
+            eprintln!("  {b}context_window {r} {}", cfg.compression.context_window);
+            eprintln!("  {b}guardrails     {r} {:?}", cfg.guardrails.policy);
+            eprintln!("  {b}fallback_model {r} {}", if cfg.retry.fallback_model.is_empty() { "(none)".into() } else { cfg.retry.fallback_model.clone() });
+            eprintln!("\n  {b}Modules:{r}");
+            let dot = |on: bool| if on { format!("{gr}enabled{r}") } else { format!("{d}disabled{r}") };
+            eprintln!("    tools    {}  memory   {}  skills   {}", dot(cfg.modules.tools), dot(cfg.modules.memory), dot(cfg.modules.skills));
+            eprintln!("    mcp      {}  cron     {}  gateway  {}", dot(cfg.modules.mcp), dot(cfg.modules.cron), dot(cfg.modules.gateway));
+        }
+
+        "/install" => {
+            run_install(cfg).await.ok();
+            eprintln!("\x1b[33m[helios] Restart required for module changes to take effect.\x1b[0m");
+        }
+
+        "/yolo" => {
+            eprintln!("  {yw}YOLO mode: pass --yolo on the command line to skip all guardrail confirmations.{r}");
+            eprintln!("  {d}Or set [guardrails] policy = \"auto\" in ~/.helios/config.toml{r}");
+        }
+
+        // ── Search ────────────────────────────────────────────────────────
+
+        "/search" | "/find" => {
+            if args.is_empty() {
+                eprintln!("  Usage: /search <keyword>");
+            } else {
+                let results = store.search_messages(args, 15, None).unwrap_or_default();
+                if results.is_empty() {
+                    eprintln!("  {d}No results for '{args}'.{r}");
+                } else {
+                    eprintln!("\n  {b}Search results for '{args}'{r}  ({} matches)\n", results.len());
+                    for r2 in &results {
+                        let snippet = r2.snippet.replace('\n', " ");
+                        let short   = if snippet.len() > 80 { &snippet[..80] } else { &snippet };
+                        eprintln!("  {d}{:8}{r}  {cy}{}{r}  {short}",
+                            &r2.session_id[..8], r2.role);
+                    }
+                    eprintln!("\n  {d}helios --resume <session-id> to continue any of these sessions{r}");
+                }
+            }
+        }
+
+        // ── Usage / cost ──────────────────────────────────────────────────
+
+        "/usage" | "/cost" => {
+            let usage = store.get_session_usage(&session.id).unwrap_or_default();
+            if usage.is_empty() {
+                eprintln!("  {d}No usage data for this session yet.{r}");
+            } else {
+                eprintln!("\n  {b}Token usage — current session{r}\n");
+                for row in &usage {
+                    eprintln!("  {b}{:30}{r}  in={yw}{:6}{r}  out={yw}{:6}{r}  cache_r={d}{}{r}  est_cost=${yw}{:.4}{r}",
+                        &row.model[..row.model.len().min(30)],
+                        row.prompt_tokens, row.completion_tokens,
+                        row.cache_read_tokens, row.estimated_cost_usd);
+                }
+                let total_in:  u64 = usage.iter().map(|r| r.prompt_tokens).sum();
+                let total_out: u64 = usage.iter().map(|r| r.completion_tokens).sum();
+                let total_cost: f64= usage.iter().map(|r| r.estimated_cost_usd).sum();
+                eprintln!("\n  {d}total: in={total_in}  out={total_out}  est_cost=${total_cost:.4}{r}");
+            }
+            eprintln!("\n  {b}Session totals:{r}  in={yw}{}{r}  out={yw}{}{r}",
+                session.input_tokens, session.output_tokens);
+        }
+
+        // ── Help ──────────────────────────────────────────────────────────
+
+        "/help" => {
+            eprintln!("\n  {b}Helios slash commands{r}\n");
+            let cmds = [
+                ("Session",       vec![
+                    ("/exit /quit /q",     "exit helios"),
+                    ("/sessions",          "list recent sessions"),
+                    ("/status",            "session + model + token info"),
+                    ("/clear",             "clear terminal screen"),
+                    ("/compact",           "show context window usage"),
+                    ("/new",               "hints to start a fresh session"),
+                    ("/search <keyword>",  "full-text search past sessions"),
+                    ("/usage",             "token + cost breakdown"),
+                ]),
+                ("Tools",         vec![
+                    ("/tools",             "list all registered tools"),
+                    ("/tool <name>",       "show schema for a specific tool"),
+                    ("/install",           "re-run module installer"),
+                    ("/yolo",              "about guardrail bypass"),
+                ]),
+                ("Model",         vec![
+                    ("/model",             "show current model + switch hints"),
+                    ("/model <name>",      "hints to switch model"),
+                    ("/provider",          "show active provider"),
+                    ("/config",            "show full configuration"),
+                ]),
+                ("Skills",        vec![
+                    ("/skills",            "list active skills"),
+                    ("/skill <name>",      "show full skill content"),
+                    ("/learn",             "hints to create a skill"),
+                    ("/curator",           "run the skills curator"),
+                ]),
+                ("Memory",        vec![
+                    ("/memory",            "list all stored memories"),
+                    ("/memory-search <q>", "search memories by keyword"),
+                ]),
+            ];
+            for (category, entries) in &cmds {
+                eprintln!("  {b}{cy}{category}{r}");
+                for (cmd, desc) in entries {
+                    eprintln!("    {b}{:28}{r} {d}{desc}{r}", cmd);
+                }
+                eprintln!();
+            }
+            eprintln!("  {d}CLI flags: helios -m <model> -p <provider> --resume <id> --list --yolo{r}\n");
+        }
+
+        _ => return SlashResult::NotACommand,
+    }
+
+    SlashResult::Handled
+}
+
+#[allow(dead_code)]
 fn active_modules_str(m: &ModuleConfig) -> String {
     let mut parts = Vec::new();
     if m.tools   { parts.push("tools"); }
