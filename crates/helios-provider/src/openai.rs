@@ -139,10 +139,14 @@ impl Provider for OpenAIProvider {
         };
 
         let mut body = serde_json::json!({
-            "model":      req.model,
-            "messages":   req.messages,
-            "stream":     true,
-            "max_tokens": req.max_tokens,
+            "model":       req.model,
+            "messages":    req.messages,
+            "stream":      true,
+            "max_tokens":  req.max_tokens,
+            // Request token usage in the final stream chunk.
+            // Required by OpenRouter, Groq, and other proxies that don't send
+            // usage automatically. Native OpenAI also honors this.
+            "stream_options": { "include_usage": true },
         });
         if !req.tools.is_empty() {
             body["tools"] = serde_json::Value::Array(req.tools);
