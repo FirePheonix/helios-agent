@@ -34,6 +34,7 @@ use tracing::{debug, info, warn};
 
 use helios_core::{
     Agent, AgentEvent, LoopConfig, Provider, Session, SessionStore, ToolRouter,
+    Compressor, SummarizingCompressor,
 };
 
 use crate::platform::Platform;
@@ -167,6 +168,8 @@ pub struct TelegramAdapter {
     pub config:   LoopConfig,
     /// System prompt for new sessions.
     pub system_prompt: String,
+    /// Optional context compressor — same as the CLI compressor.
+    pub compressor: Option<Arc<dyn Compressor>>,
 }
 
 #[async_trait]
@@ -285,6 +288,12 @@ impl Platform for TelegramAdapter {
                     self.store.clone(),
                     self.config.clone(),
                 );
+
+                // Attach compressor so long Telegram sessions are automatically
+                // compressed before they hit the context window limit.
+                if let Some(ref c) = self.compressor {
+                    agent = agent.with_compressor(c.clone());
+                }
 
                 let _ = agent.run(session, text, &mut |event| {
                     match event {

@@ -590,6 +590,14 @@ async fn main() -> anyhow::Result<()> {
                 let token = std::env::var("TELEGRAM_BOT_TOKEN")
                     .context("TELEGRAM_BOT_TOKEN env var not set")?;
                 let gw_system_prompt = build_system_prompt(&cfg, None, None).await;
+                let gw_compressor_model = if compression_cfg.model.is_empty() {
+                    model.clone()
+                } else {
+                    compression_cfg.model.clone()
+                };
+                let gw_compressor: Arc<dyn helios_core::Compressor> = Arc::new(
+                    SummarizingCompressor::new(provider.clone(), gw_compressor_model)
+                );
                 let adapter = helios_gateway::TelegramAdapter {
                     token,
                     store:         store.clone(),
@@ -597,6 +605,7 @@ async fn main() -> anyhow::Result<()> {
                     tools:         tools.clone_router(),
                     config:        loop_cfg.clone(),
                     system_prompt: gw_system_prompt,
+                    compressor:    Some(gw_compressor),
                 };
                 use helios_gateway::Platform;
                 eprintln!("\x1b[36m[helios] Starting Telegram gateway...\x1b[0m");
