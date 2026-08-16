@@ -168,8 +168,13 @@ async fn run_install(cfg: &mut Config) -> anyhow::Result<()> {
 
     cfg.save()?;
 
-    println!("\n\x1b[1;32m Configuration saved to {}/config.toml\x1b[0m\n",
+    println!("\n\x1b[1;32m Configuration saved to {}/config.toml\x1b[0m",
              helios_home().display());
+    if cfg.modules.cron || cfg.modules.gateway {
+        println!("\x1b[33m Note: cron and gateway are stubs -- they save the flag but\x1b[0m");
+        println!("\x1b[33m       no runtime code activates yet. Coming in a future release.\x1b[0m");
+    }
+    println!();
 
     // Print summary
     println!(" Active modules:");
@@ -318,15 +323,22 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // skills tool: skill_write
-    // We register it as a raw ToolSchema injection via a thin wrapper
     if cfg.modules.skills {
         tools.register(SkillWriteToolWrapper);
     }
 
     // ── Memory ────────────────────────────────────────────────────────────
+    // Build the backend once, share it between the system-prompt block
+    // (read at startup) and the runtime tools (write/search during session).
     let memory_block = if cfg.modules.memory {
         let mem = helios_memory::build(&cfg);
-        Some(mem.system_prompt_block().await)
+        let block = mem.system_prompt_block().await;
+        // Register the four memory tools sharing the same Arc backend
+        tools.register_boxed(Box::new(helios_memory::MemoryStoreTool  { mem: mem.clone() }));
+        tools.register_boxed(Box::new(helios_memory::MemoryRecallTool { mem: mem.clone() }));
+        tools.register_boxed(Box::new(helios_memory::MemorySearchTool { mem: mem.clone() }));
+        tools.register_boxed(Box::new(helios_memory::MemoryDeleteTool { mem: mem.clone() }));
+        Some(block)
     } else {
         None
     };
@@ -423,6 +435,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     "/install" => {
                         run_install(&mut cfg).await?;
+                        println!("\x1b[33m[helios] Restart required for module changes to take effect.\x1b[0m");
                         continue;
                     }
                     _ => {}
