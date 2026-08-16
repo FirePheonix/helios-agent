@@ -351,15 +351,15 @@ No destructive changes. Old DBs open fine on new versions.
 
 | Item | Priority | Status |
 |------|----------|--------|
-| Context compression | P1a | `[ ]` |
-| Error recovery | P1b | `[ ]` |
-| System prompt SHA-256 dedup | P2a | `[ ]` |
-| Background skill review | P2b | `[ ]` |
-| FTS5 session search | P2c | `[ ]` |
-| Per-model cost tracking | P3a | `[ ]` |
-| Tool guardrails | P3b | `[ ]` |
-| Message sanitization | P3c | `[ ]` |
-| Telegram gateway | P4a | `[ ]` |
-| Subagent delegation | P4b | `[ ]` |
-| Cron scheduler | P4c | `[ ]` |
-| Gemini + Groq providers | P4d | `[ ]` |
+| Context compression | P1a | `[x]` |
+| Error recovery | P1b | `[x]` |
+| System prompt SHA-256 dedup | P2a | `[x]` |
+| Background skill review | P2b | `[x]` |
+| FTS5 session search | P2c | `[x]` |
+| Per-model cost tracking | P3a | `[x]` |
+| Tool guardrails | P3b | `[x]` |
+| Message sanitization | P3c | `[x]` |
+| Telegram gateway | P4a | `[x]` |
+| Subagent delegation | P4b | `[x]` |
+| Cron scheduler | P4c | `[x]` |
+| Gemini + Groq providers | P4d | `[x]` |
