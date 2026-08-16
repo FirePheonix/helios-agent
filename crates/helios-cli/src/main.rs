@@ -630,12 +630,14 @@ async fn maybe_run_background(
         model: review_model,
     };
 
-    let _review_task = tokio::spawn(async move {
+    let review_task = tokio::spawn(async move {
         reviewer.run().await;
     });
 
-    // Wait for curator (fast), let reviewer run in background
+    // Wait for BOTH tasks — the reviewer makes an API call so it can take a few seconds.
+    // This is acceptable on process exit; the REPL already returned to the user.
     let _ = curator_task.await;
+    let _ = review_task.await;
 }
 
 // ── Module display ──────────────────────────────────────────────────────────

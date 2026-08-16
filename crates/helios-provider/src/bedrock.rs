@@ -36,9 +36,25 @@ impl BedrockProvider {
     }
 
     /// Create a fresh Bedrock client for each request.
-    /// This avoids stale HTTP/2 connections after GoAway frames.
+    ///
+    /// AWS Bedrock's load balancer sends HTTP/2 GoAway frames on connections
+    /// that have been used for too many requests or are being retired.
+    /// Creating a new client per request ensures each API call gets a fresh
+    /// TCP + TLS + HTTP/2 connection that hasn't seen GoAway.
     fn fresh_client(&self) -> Client {
-        Client::new(&self.sdk_config)
+        use aws_sdk_bedrockruntime::config::retry::RetryConfig;
+        let retry_config = RetryConfig::standard().with_max_attempts(1);
+        let client_config = aws_sdk_bedrockruntime::Config::builder()
+            .behavior_version(aws_sdk_bedrockruntime::config::BehaviorVersion::latest())
+            .credentials_provider(
+                self.sdk_config.credentials_provider()
+                    .expect("credentials must be configured")
+                    .clone()
+            )
+            .region(self.sdk_config.region().cloned())
+            .retry_config(retry_config)
+            .build();
+        Client::from_conf(client_config)
     }
 }
 
