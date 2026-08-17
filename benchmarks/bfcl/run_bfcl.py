@@ -221,36 +221,37 @@ def grade_real(
     category: str,
 ) -> bool:
     """
-    Grade against BFCL's official ground_truth format:
-    [{"func_name": {"arg": [acceptable_values]}}, ...]
-    or the older [{"func_name": {"arg": value}}] format.
+    Grade against BFCL's official ground_truth format.
     """
 
-    # Irrelevance: expect NO tool call
+    # Irrelevance categories: model must NOT call any function
     if category in ("irrelevance", "live_irrelevance"):
         return len(parsed) == 0 or (
             len(parsed) == 1 and parsed[0].get("func_name", "unknown") in ("unknown", "")
         )
 
+    # live_relevance: model MUST call a function (any valid one)
+    # No ground truth available — grade as pass if any tool call was made
+    if category == "live_relevance":
+        return len(parsed) > 0 and parsed[0].get("func_name", "unknown") not in ("unknown", "")
+
     if not ground_truth:
-        return len(parsed) == 0
+        # No ground truth — skip (count as N/A, not fail)
+        return False
 
     if not parsed:
         return False
 
     # Normalize ground_truth entries
-    # BFCL ground_truth is a list of dicts: [{"func_name": {"arg": [vals]}}, ...]
     def normalize_gt(gt_entry):
-        """Extract func_name and args from a ground_truth entry."""
         if isinstance(gt_entry, dict):
             for fn, args in gt_entry.items():
                 if fn in ("id", "ground_truth"):
                     continue
-                # args is dict: {"param": [acceptable_values]}
                 return fn, args if isinstance(args, dict) else {}
         return None, {}
 
-    # For parallel: check all expected function names present
+    # Parallel: check all expected function names present
     if category in ("parallel", "parallel_multiple", "live_parallel", "live_parallel_multiple"):
         expected_fns = set()
         for gt in ground_truth:
@@ -260,7 +261,7 @@ def grade_real(
         got_fns = {p.get("func_name", "").lower() for p in parsed}
         return expected_fns.issubset(got_fns)
 
-    # Single expected call — match first
+    # Single expected call
     exp_fn, exp_args = normalize_gt(ground_truth[0])
     if not exp_fn:
         return False
@@ -269,22 +270,18 @@ def grade_real(
     if got.get("func_name", "").lower() != exp_fn.lower():
         return False
 
-    # Validate each expected argument
     got_args = got.get("arguments", {})
     for param, acceptable in exp_args.items():
         if param not in got_args:
             return False
         got_val = got_args[param]
-        # acceptable is a list of valid values
         if isinstance(acceptable, list):
-            # Check if got_val matches any acceptable value (string-normalized)
             match = any(
                 str(got_val).lower().strip() == str(acc).lower().strip()
                 or str(got_val) == str(acc)
                 for acc in acceptable
-                if acc != ""  # empty string = optional
+                if str(acc) != ""
             )
-            # Empty string in acceptable means the param is optional
             if not match and "" not in [str(a) for a in acceptable]:
                 return False
         else:

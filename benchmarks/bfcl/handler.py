@@ -91,24 +91,54 @@ def default_model(provider: str) -> str:
 
 # ── Tool schema conversion ────────────────────────────────────────────────────
 
+import re as _re
+
+def _sanitize_tool_name(name: str) -> str:
+    """
+    Sanitize a tool name to be valid for all providers.
+    Bedrock requires [a-zA-Z0-9_-]+ — no dots, no spaces.
+    Replace dots and spaces with underscores.
+    """
+    sanitized = _re.sub(r'[^a-zA-Z0-9_-]', '_', name)
+    # Ensure it doesn't start with a digit
+    if sanitized and sanitized[0].isdigit():
+        sanitized = '_' + sanitized
+    return sanitized or 'tool'
+
+# Keep a mapping from sanitized → original name for response parsing
+_name_map: dict[str, str] = {}
+
 def bfcl_func_to_openai_tool(func_doc: dict) -> dict:
     """Convert BFCL function documentation to OpenAI tool schema."""
+    orig_name = func_doc.get("name", "unknown")
+    safe_name = _sanitize_tool_name(orig_name)
+    _name_map[safe_name] = orig_name
+    params = func_doc.get("parameters", {"type": "object", "properties": {}})
+    # BFCL uses "dict" for type, OpenAI expects "object"
+    if isinstance(params, dict) and params.get("type") == "dict":
+        params = {**params, "type": "object"}
     return {
         "type": "function",
         "function": {
-            "name":        func_doc.get("name", "unknown"),
+            "name":        safe_name,
             "description": func_doc.get("description", ""),
-            "parameters":  func_doc.get("parameters", {"type": "object", "properties": {}}),
+            "parameters":  params,
         }
     }
 
 
 def bfcl_func_to_anthropic_tool(func_doc: dict) -> dict:
     """Convert BFCL function documentation to Anthropic tool schema."""
+    orig_name = func_doc.get("name", "unknown")
+    safe_name = _sanitize_tool_name(orig_name)
+    _name_map[safe_name] = orig_name
+    params = func_doc.get("parameters", {"type": "object", "properties": {}})
+    if isinstance(params, dict) and params.get("type") == "dict":
+        params = {**params, "type": "object"}
     return {
-        "name":         func_doc.get("name", "unknown"),
+        "name":         safe_name,
         "description":  func_doc.get("description", ""),
-        "input_schema": func_doc.get("parameters", {"type": "object", "properties": {}}),
+        "input_schema": params,
     }
 
 
@@ -485,29 +515,48 @@ class HeliosHandler:
         region = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
         client = boto3.client("bedrock-runtime", region_name=region)
 
-        # Build Bedrock messages
+        # Build Bedrock messages — skip empty content, handle tool call history
         b_messages = []
         for msg in messages:
             role = msg.get("role", "user")
-            text = msg.get("content", "")
+            text = msg.get("content", "") or ""
             if role == "system":
-                continue  # handled as system_blocks below
-            b_messages.append({
-                "role": "user" if role == "user" else "assistant",
-                "content": [{"text": text}],
-            })
+                continue
+            if role in ("user", "tool"):
+                if text:  # skip empty user messages
+                    b_messages.append({"role": "user", "content": [{"text": text}]})
+            elif role == "assistant":
+                parts = []
+                if text:  # only add text block if non-empty
+                    parts.append({"text": text})
+                tool_calls = msg.get("tool_calls", [])
+                for tc in tool_calls:
+                    fn   = tc.get("function", {})
+                    name = _sanitize_tool_name(fn.get("name", "tool"))
+                    args_raw = fn.get("arguments", "{}")
+                    try:
+                        args = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
+                    except Exception:
+                        args = {}
+                    parts.append({"toolUse": {"toolUseId": tc.get("id","call_0"), "name": name, "input": args}})
+                if parts:
+                    b_messages.append({"role": "assistant", "content": parts})
 
-        # Build tool config
+        # Build tool config — use sanitized names for Bedrock
         tool_config = None
         if func_docs:
             specs = []
             for t in func_docs:
+                orig_name = t.get("name", "tool")
+                safe_name = _sanitize_tool_name(orig_name)
+                _name_map[safe_name] = orig_name
                 params = t.get("parameters", {"type": "object", "properties": {}})
-                import json as _json
-                # Bedrock needs JSON-serialisable dict, convert to string then back
+                # BFCL uses "dict" type, Bedrock needs "object"
+                if isinstance(params, dict) and params.get("type") == "dict":
+                    params = {**params, "type": "object"}
                 specs.append({
                     "toolSpec": {
-                        "name":        t.get("name", "tool"),
+                        "name":        safe_name,
                         "description": t.get("description", ""),
                         "inputSchema": {"json": params},
                     }
@@ -593,12 +642,14 @@ class HeliosHandler:
     @staticmethod
     def _normalise_tool_call(tc: dict) -> dict:
         """Normalise a tool call dict to BFCL's expected format."""
-        # Handle different key conventions
         name = (
             tc.get("func_name")
             or tc.get("name")
             or tc.get("function", {}).get("name", "unknown")
         )
+        # Restore original dotted name if we sanitized it
+        name = _name_map.get(name, name)
+
         args = (
             tc.get("arguments")
             or tc.get("args")
