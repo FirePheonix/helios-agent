@@ -121,6 +121,8 @@ impl Provider for BedrockProvider {
                     // Check for tool_calls
                     if let Some(calls) = msg["tool_calls"].as_array() {
                         let mut parts = Vec::new();
+                        // Only add text block if content is non-empty —
+                        // Bedrock rejects empty text content blocks
                         if !content.is_empty() {
                             parts.push(ContentBlock::Text(content.to_owned()));
                         }
@@ -138,13 +140,16 @@ impl Provider for BedrockProvider {
                                     .build()?
                             ));
                         }
-                        b_messages.push(
-                            BMessage::builder()
-                                .role(ConversationRole::Assistant)
-                                .set_content(Some(parts))
-                                .build()?
-                        );
-                    } else {
+                        if !parts.is_empty() {
+                            b_messages.push(
+                                BMessage::builder()
+                                    .role(ConversationRole::Assistant)
+                                    .set_content(Some(parts))
+                                    .build()?
+                            );
+                        }
+                    } else if !content.is_empty() {
+                        // Only push plain assistant messages with non-empty content
                         b_messages.push(
                             BMessage::builder()
                                 .role(ConversationRole::Assistant)
@@ -152,6 +157,8 @@ impl Provider for BedrockProvider {
                                 .build()?
                         );
                     }
+                    // Skip entirely if content is empty and no tool_calls
+                    // (can happen from ephemeral/nudge messages in history)
                 }
                 "tool" => {
                     // Tool result - maps to user message with tool_result content
