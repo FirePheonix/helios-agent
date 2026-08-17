@@ -33,10 +33,10 @@ HELIOS = str(Path(__file__).parent.parent / "target" / "release" / "helios.exe")
 if not Path(HELIOS).exists():
     HELIOS = str(Path(__file__).parent.parent / "target" / "release" / "helios")
 
-TRIALS    = 5    # number of timing trials per test
+TRIALS    = 10   # number of timing trials per test (was 5 — increased for accuracy)
 TIMEOUT   = 90   # seconds per agent call
-INTER_TEST_PAUSE = float(os.environ.get("HELIOS_BENCH_PAUSE", "1.0"))
-# For Bedrock free-tier: set HELIOS_BENCH_PAUSE=5 to avoid throttling
+INTER_TEST_PAUSE = float(os.environ.get("HELIOS_BENCH_PAUSE", "2.0"))
+# For Bedrock free-tier: set HELIOS_BENCH_PAUSE=8 to avoid throttling
 
 # --?€--?€ Helpers --?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€--?€
 
@@ -246,48 +246,54 @@ def suite_toolchain() -> list[Result]:
         f"Write the text 'CHAIN_TEST_VALUE' to {tmp}/chain1.txt, "
         f"then read it back and tell me exactly what you wrote."
     )
-    ans1, ms1, _ = run_helios(prompt1, timeout=45)
+    ans1, ms1, _ = run_helios(prompt1, timeout=60)
+    # Verify both the response AND the actual file on disk
+    file1_ok = Path(f"{tmp}/chain1.txt").exists() and "CHAIN_TEST_VALUE" in Path(f"{tmp}/chain1.txt").read_text(errors="replace")
     results.append(Result(
         test   = "toolchain/write_read_report",
-        passed = "CHAIN_TEST_VALUE" in strip_ansi(ans1),
+        passed = "CHAIN_TEST_VALUE" in strip_ansi(ans1) and file1_ok,
         ms     = ms1,
         answer = strip_ansi(ans1)[:120],
-        note   = "write -> read -> report content",
+        note   = f"write -> read -> report content (file_ok={file1_ok})",
     ))
-    time.sleep(2)
+    time.sleep(8)
 
     # Test 2: Compute -> Write -> Verify (tool calls + reasoning)
     prompt2 = (
         f"Calculate 17 * 23 = ?, write the answer to {tmp}/calc.txt, "
         f"then read the file and confirm what number is in it."
     )
-    ans2, ms2, _ = run_helios(prompt2, timeout=45)
-    has_391 = "391" in strip_ansi(ans2)
+    ans2, ms2, _ = run_helios(prompt2, timeout=60)
+    file2_ok = Path(f"{tmp}/calc.txt").exists() and "391" in Path(f"{tmp}/calc.txt").read_text(errors="replace")
+    has_391 = "391" in strip_ansi(ans2) and file2_ok
     results.append(Result(
         test   = "toolchain/calculate_write_verify",
         passed = has_391,
         ms     = ms2,
         answer = strip_ansi(ans2)[:120],
-        note   = "calculate -> write -> verify (answer: 391)",
+        note   = f"calculate -> write -> verify (answer: 391, file_ok={file2_ok})",
     ))
-    time.sleep(2)
+    time.sleep(8)
 
     # Test 3: Multi-file orchestration (3 tool calls)
     prompt3 = (
         f"Create two files: write 'hello' to {tmp}/file_a.txt and 'world' to {tmp}/file_b.txt. "
         f"Then read both files and tell me the contents of each."
     )
-    ans3, ms3, _ = run_helios(prompt3, timeout=60)
+    ans3, ms3, _ = run_helios(prompt3, timeout=75)
+    # Verify files exist on disk — not just response text
+    fa_ok = Path(f"{tmp}/file_a.txt").exists() and "hello" in Path(f"{tmp}/file_a.txt").read_text(errors="replace").lower()
+    fb_ok = Path(f"{tmp}/file_b.txt").exists() and "world" in Path(f"{tmp}/file_b.txt").read_text(errors="replace").lower()
     a3 = strip_ansi(ans3).lower()
-    passed3 = "hello" in a3 and "world" in a3
+    passed3 = fa_ok and fb_ok
     results.append(Result(
         test   = "toolchain/multi_file_orchestration",
         passed = passed3,
         ms     = ms3,
         answer = strip_ansi(ans3)[:120],
-        note   = "create 2 files -> read both -> report",
+        note   = f"create 2 files -> read both (file_a_ok={fa_ok}, file_b_ok={fb_ok})",
     ))
-    time.sleep(2)
+    time.sleep(8)
 
     # Test 4: Web fetch -> extract info (network dependent)
     prompt4 = (
@@ -295,7 +301,6 @@ def suite_toolchain() -> list[Result]:
     )
     ans4, ms4, _ = run_helios(prompt4, timeout=45)
     a4 = strip_ansi(ans4).lower()
-    # httpbin returns {"slideshow": {"title": "Sample Slide Show", ...}}
     results.append(Result(
         test   = "toolchain/web_fetch_extract",
         passed = "sample" in a4 or "slide" in a4,
@@ -303,21 +308,23 @@ def suite_toolchain() -> list[Result]:
         answer = strip_ansi(ans4)[:120],
         note   = "web_fetch -> extract JSON field",
     ))
-    time.sleep(2)
+    time.sleep(8)
 
     # Test 5: Error recovery -- bad path, graceful fallback
     prompt5 = (
         f"Try to read {tmp}/does_not_exist_xyz.txt. If it fails, write 'FALLBACK' "
         f"to {tmp}/recovery.txt instead and confirm what you did."
     )
-    ans5, ms5, _ = run_helios(prompt5, timeout=45)
+    ans5, ms5, _ = run_helios(prompt5, timeout=60)
     a5 = strip_ansi(ans5).lower()
+    # Also verify the fallback file was actually written
+    fallback_ok = Path(f"{tmp}/recovery.txt").exists()
     results.append(Result(
         test   = "toolchain/error_recovery_fallback",
-        passed = "fallback" in a5,
+        passed = "fallback" in a5 and fallback_ok,
         ms     = ms5,
         answer = strip_ansi(ans5)[:120],
-        note   = "read missing file -> fallback write",
+        note   = f"read missing file -> fallback write (file_created={fallback_ok})",
     ))
 
     return results
@@ -432,17 +439,30 @@ def suite_selfimprove() -> list[Result]:
             env_override={"HELIOS_HOME": tmp_home_str},
         )
         a2 = strip_ansi(ans2).lower()
-        # Check if agent mentions any skill in its response
-        references_skill = any(
-            word in a2
-            for word in ["skill", "python", "package", skill_name.lower().replace("-", " ")]
+        # Strict check: the agent must mention the SPECIFIC skill name, not just any python keyword.
+        # The skill name is something like "python-venv-setup" — check for that exact name
+        # or a clearly skill-specific phrase from the skill description.
+        skill_name_normalized = skill_name.lower().replace("-", " ")
+        skill_name_hyphen     = skill_name.lower()
+        # Also read the skill file to get its description for cross-checking
+        skill_desc = ""
+        if skill_files:
+            content = skill_files[0].read_text(encoding="utf-8", errors="replace")
+            m = re.search(r'description\s*[=:]\s*["\']?([^"\':\n]+)["\']?', content)
+            if m:
+                skill_desc = m.group(1).strip().lower()[:40]
+
+        references_skill = (
+            skill_name_normalized in a2
+            or skill_name_hyphen in a2
+            or (skill_desc and skill_desc[:20] in a2)
         )
         results.append(Result(
             test   = "selfimprove/phase3_new_session_uses_skill",
             passed = references_skill,
             ms     = ms2,
             answer = strip_ansi(ans2)[:120],
-            note   = f"new session references skill: {references_skill}",
+            note   = f"agent mentions skill '{skill_name}': {references_skill}",
         ))
     else:
         results.append(Result(
